@@ -1,0 +1,61 @@
+{
+  "name": "codex-control-room",
+  "version": "0.1.0",
+  "description": "A calm spatial companion for the Codex desktop app.",
+  "type": "module",
+  "main": "./out/main/index.js",
+  "author": "rPio",
+  "license": "MIT",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "dev:fixture": "vite --config vite.fixture.config.ts",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:visual": "node scripts/visual-smoke.mjs",
+    "package": "pnpm build && electron-builder --dir",
+    "dist": "pnpm build && electron-builder"
+  },
+  "build": {
+    "appId": "com.rpio.codex-control-room",
+    "productName": "Codex Control Room",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**",
+      "package.json",
+      "LICENSE"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.png",
+      "target": "dir"
+    }
+  },
+  "dependencies": {
+    "@react-three/fiber": "9.6.1",
+    "@shadcn/react": "0.2.1",
+    "lucide-react": "^1.27.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "three": "0.185.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.185.1",
+    "@vitejs/plugin-react": "^5.2.0",
+    "@vitest/coverage-v8": "^4.1.10",
+    "electron": "43.2.0",
+    "electron-builder": "^26.15.3",
+    "electron-vite": "^5.0.0",
+    "playwright": "^1.62.0",
+    "typescript": "^7.0.2",
+    "vite": "^7.3.6",
+    "vitest": "^4.1.10"
+  }
+}

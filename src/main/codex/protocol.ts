@@ -1,0 +1,222 @@
+export type JsonObject = Record<string, unknown>
+
+export type RpcId = number | string
+
+export interface RpcRequest {
+  id: RpcId
+  method: string
+  params?: unknown
+}
+
+export interface RpcNotification {
+  method: string
+  params?: unknown
+}
+
+export interface RpcErrorPayload {
+  code: number
+  message: string
+  data?: unknown
+}
+
+export interface RpcSuccessResponse {
+  id: RpcId
+  result: unknown
+}
+
+export interface RpcErrorResponse {
+  id: RpcId
+  error: RpcErrorPayload
+}
+
+export type RpcResponse = RpcSuccessResponse | RpcErrorResponse
+
+export interface CodexClientInfo {
+  name: string
+  title: string | null
+  version: string
+}
+
+export interface InitializeParams {
+  clientInfo: CodexClientInfo
+  capabilities: {
+    experimentalApi: false
+    requestAttestation: false
+    optOutNotificationMethods?: string[] | null
+  } | null
+}
+
+export interface InitializeResult {
+  userAgent: string
+  codexHome: string
+  platformFamily: string
+  platformOs: string
+}
+
+export type ThreadStatus =
+  | { type: 'notLoaded' }
+  | { type: 'idle' }
+  | { type: 'systemError' }
+  | {
+      type: 'active'
+      activeFlags: Array<'waitingOnApproval' | 'waitingOnUserInput'>
+    }
+
+export interface CodexThread {
+  id: string
+  sessionId: string
+  forkedFromId: string | null
+  parentThreadId: string | null
+  preview: string
+  ephemeral: boolean
+  modelProvider: string
+  createdAt: number
+  updatedAt: number
+  recencyAt: number | null
+  status: ThreadStatus
+  path: string | null
+  cwd: string
+  cliVersion: string
+  source: unknown
+  threadSource: unknown | null
+  agentNickname: string | null
+  agentRole: string | null
+  gitInfo: unknown | null
+  name: string | null
+  turns: unknown[]
+  [key: string]: unknown
+}
+
+export type ThreadSortKey = 'created_at' | 'updated_at' | 'recency_at'
+export type SortDirection = 'asc' | 'desc'
+export type ThreadSourceKind =
+  | 'cli'
+  | 'vscode'
+  | 'exec'
+  | 'appServer'
+  | 'subAgent'
+  | 'subAgentReview'
+  | 'subAgentCompact'
+  | 'subAgentThreadSpawn'
+  | 'subAgentOther'
+  | 'unknown'
+
+export interface ThreadListParams {
+  cursor?: string | null
+  limit?: number | null
+  sortKey?: ThreadSortKey | null
+  sortDirection?: SortDirection | null
+  modelProviders?: string[] | null
+  sourceKinds?: ThreadSourceKind[] | null
+  archived?: boolean | null
+  cwd?: string | string[] | null
+  useStateDbOnly?: boolean
+  searchTerm?: string | null
+}
+
+export interface ThreadListResult {
+  data: CodexThread[]
+  nextCursor: string | null
+  backwardsCursor: string | null
+}
+
+export interface ThreadReadResult {
+  thread: CodexThread
+}
+
+export interface ThreadLoadedListParams {
+  cursor?: string | null
+  limit?: number | null
+}
+
+export interface ThreadLoadedListResult {
+  data: string[]
+  nextCursor: string | null
+}
+
+export const CODEX_EVENT_METHODS = [
+  'thread/started',
+  'thread/status/changed',
+  'thread/archived',
+  'thread/deleted',
+  'thread/unarchived',
+  'thread/closed',
+  'thread/name/updated',
+  'turn/started',
+  'turn/completed',
+  'item/started',
+  'item/completed',
+  'item/agentMessage/delta',
+] as const
+
+export type CodexEventMethod = (typeof CODEX_EVENT_METHODS)[number]
+
+export interface CodexEvent {
+  method: CodexEventMethod
+  params: unknown
+}
+
+export interface CodexAdapterCapabilities {
+  readonly threadList: true
+  readonly threadRead: true
+  readonly threadLoadedList: true
+  readonly eventSubscription: true
+  readonly resumeAndSend: {
+    readonly enabled: false
+    readonly reason: string
+  }
+  readonly continueInNewBranch: {
+    readonly enabled: false
+    readonly reason: string
+  }
+  readonly steer: {
+    readonly enabled: false
+    readonly reason: string
+  }
+}
+
+export const CODEX_ADAPTER_CAPABILITIES: CodexAdapterCapabilities = Object.freeze({
+  threadList: true,
+  threadRead: true,
+  threadLoadedList: true,
+  eventSubscription: true,
+  resumeAndSend: Object.freeze({
+    enabled: false,
+    reason: 'Original persisted Codex threads are never resumed by Control Room.',
+  }),
+  continueInNewBranch: Object.freeze({
+    enabled: false,
+    reason:
+      'Not exposed by this stable read slice; safe continuation requires an experimentally pinned fork.',
+  }),
+  steer: Object.freeze({
+    enabled: false,
+    reason: 'Disabled without an exact adapter-owned active turn ID.',
+  }),
+})
+
+export function isRpcId(value: unknown): value is RpcId {
+  return typeof value === 'number' || typeof value === 'string'
+}
+
+export function isRpcResponse(value: unknown): value is RpcResponse {
+  if (!isRecord(value) || !isRpcId(value.id)) return false
+  return Object.prototype.hasOwnProperty.call(value, 'result') || isRpcErrorPayload(value.error)
+}
+
+export function isRpcNotification(value: unknown): value is RpcNotification {
+  return isRecord(value) && typeof value.method === 'string' && !('id' in value)
+}
+
+export function isRpcErrorPayload(value: unknown): value is RpcErrorPayload {
+  return (
+    isRecord(value) &&
+    typeof value.code === 'number' &&
+    Number.isFinite(value.code) &&
+    typeof value.message === 'string'
+  )
+}
+
+export function isRecord(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}

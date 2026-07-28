@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Codex Control Room">
+  <defs>
+    <clipPath id="frame">
+      <rect x="32" y="32" width="960" height="960" rx="230"/>
+    </clipPath>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#284c55"/>
+      <stop offset="0.48" stop-color="#142e2d"/>
+      <stop offset="1" stop-color="#081513"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9bc9c3"/>
+      <stop offset="1" stop-color="#3e7d83"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="230" fill="url(#sky)"/>
+  <g clip-path="url(#frame)">
+    <circle cx="748" cy="264" r="92" fill="#e6ad68" opacity="0.24" filter="url(#soft)"/>
+    <circle cx="748" cy="264" r="47" fill="#f0c78c"/>
+    <path d="M82 593C207 501 317 483 438 526c85 30 153 31 244-13 97-47 183-45 260 4v425H82Z" fill="#19372c"/>
+    <path d="M72 690c133-91 249-90 363-29 86 46 160 44 261-4 95-45 181-35 258 20v285H72Z" fill="#254d3b"/>
+    <path d="M418 574c57 56 72 110 47 163-28 58-24 119 34 225h185c-73-105-101-178-85-240 14-55-5-108-57-158-37 15-78 19-124 10Z" fill="url(#water)"/>
+    <g fill="none" stroke="#b8d3b8" stroke-width="16" stroke-linecap="round" opacity="0.9">
+      <path d="M217 342c46-33 92-33 138 0s92 33 138 0"/>
+      <path d="M217 401c46-33 92-33 138 0s92 33 138 0"/>
+      <path d="M217 460c46-33 92-33 138 0s92 33 138 0"/>
+    </g>
+  </g>
+  <rect x="32" y="32" width="960" height="960" rx="230" fill="none" stroke="#d9e7d8" stroke-opacity="0.12" stroke-width="6"/>
+</svg>
