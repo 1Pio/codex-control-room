@@ -15,15 +15,21 @@ class AppServerFixture extends EventEmitter {
 
   private buffered = ''
   private readonly failThreadList: boolean
+  private readonly resumeStatus: 'idle' | 'active'
 
-  constructor(options: { failThreadList?: boolean } = {}) {
+  constructor(options: { failThreadList?: boolean; resumeStatus?: 'idle' | 'active' } = {}) {
     super()
     this.failThreadList = options.failThreadList ?? false
+    this.resumeStatus = options.resumeStatus ?? 'idle'
     this.stdin.on('data', (chunk) => this.consume(chunk.toString()))
   }
 
   notify(method: string, params: unknown): void {
     this.stdout.write(`${JSON.stringify({ method, params })}\n`)
+  }
+
+  serverRequest(id: string, method: string, params: unknown): void {
+    this.stdout.write(`${JSON.stringify({ id, method, params })}\n`)
   }
 
   private consume(chunk: string): void {
@@ -68,12 +74,61 @@ class AppServerFixture extends EventEmitter {
       this.stdout.write(`${JSON.stringify({ id, result: { thread: { id: 'thread-1' } } })}\n`)
     } else if (message.method === 'thread/loaded/list') {
       this.stdout.write(`${JSON.stringify({ id, result: { data: ['thread-1'], nextCursor: null } })}\n`)
+    } else if (message.method === 'hooks/list') {
+      this.stdout.write(
+        `${JSON.stringify({
+          id,
+          result: {
+            data: [
+              {
+                cwd: '/workspace',
+                hooks: [
+                  {
+                    eventName: 'Stop',
+                    command: '/usr/bin/true',
+                    enabled: true,
+                    trustStatus: 'trusted',
+                  },
+                ],
+                warnings: [],
+                errors: [],
+              },
+            ],
+          },
+        })}\n`,
+      )
+    } else if (message.method === 'thread/resume') {
+      const params = message.params as { threadId: string }
+      this.stdout.write(
+        `${JSON.stringify({
+          id,
+          result: {
+            thread: {
+              id: params.threadId,
+              status:
+                this.resumeStatus === 'idle'
+                  ? { type: 'idle' }
+                  : { type: 'active', activeFlags: [] },
+              canAcceptDirectInput: true,
+            },
+          },
+        })}\n`,
+      )
+    } else if (message.method === 'turn/start') {
+      this.stdout.write(
+        `${JSON.stringify({ id, result: { turn: { id: 'owned-turn-1', status: 'inProgress' } } })}\n`,
+      )
+    } else if (message.method === 'turn/steer') {
+      const params = message.params as { expectedTurnId: string }
+      this.stdout.write(
+        `${JSON.stringify({ id, result: { turnId: params.expectedTurnId } })}\n`,
+      )
     }
   }
 }
 
 describe('CodexAdapter', () => {
-  it('initializes once, exposes only read primitives, and records runtime identity', async () => {
+  it('initializes once, exposes explicit read primitives, and records runtime identity', async () => {
     const fixture = new AppServerFixture()
     const adapter = new CodexAdapter({
       resolveExecutable: async () => ({ path: '/bundle/codex', source: 'chatgpt-bundle' }),
@@ -91,6 +146,9 @@ describe('CodexAdapter', () => {
       data: ['thread-1'],
       nextCursor: null,
     })
+    await expect(adapter.listHooks({ cwds: ['/workspace'] })).resolves.toMatchObject({
+      data: [{ cwd: '/workspace', hooks: [{ eventName: 'Stop', trustStatus: 'trusted' }] }],
+    })
 
     expect(fixture.received.map((message) => message.method)).toEqual([
       'initialize',
@@ -98,6 +156,7 @@ describe('CodexAdapter', () => {
       'thread/list',
       'thread/read',
       'thread/loaded/list',
+      'hooks/list',
     ])
     expect(adapter.getRuntimeInfo()).toMatchObject({
       executablePath: '/bundle/codex',
@@ -171,6 +230,121 @@ describe('CodexAdapter', () => {
     expect(fixtures).toHaveLength(2)
     expect(fixtures[0].received.map((message) => message.method)).toContain('thread/list')
     expect(fixtures[1].received.map((message) => message.method)).toContain('initialize')
+    adapter.dispose()
+  })
+
+  it('steers only the exact active turn started by this adapter connection', async () => {
+    const fixture = new AppServerFixture()
+    const adapter = new CodexAdapter({
+      resolveExecutable: async () => ({ path: '/bundle/codex', source: 'chatgpt-bundle' }),
+      spawnProcess: () => fixture as unknown as RpcProcess,
+      idleTimeoutMs: 60_000,
+    })
+
+    await expect(
+      adapter.startColdTurn({
+        threadId: 'thread-1',
+        text: 'Continue',
+        stopEvidence: {
+          event: 'Stop',
+          observedAt: Date.now(),
+          expiresAt: Date.now() + 5_000,
+        },
+      }),
+    ).resolves.toMatchObject({ state: 'active', threadId: 'thread-1', turnId: 'owned-turn-1' })
+
+    await expect(
+      adapter.steerOwnedTurn({
+        threadId: 'thread-1',
+        turnId: 'some-other-turn',
+        text: 'Wrong target',
+      }),
+    ).rejects.toMatchObject({ code: 'ownershipMismatch' })
+    expect(fixture.received.filter((message) => message.method === 'turn/steer')).toHaveLength(0)
+
+    await expect(
+      adapter.steerOwnedTurn({
+        threadId: 'thread-1',
+        turnId: 'owned-turn-1',
+        text: 'Exact target',
+      }),
+    ).resolves.toMatchObject({ state: 'active', turnId: 'owned-turn-1' })
+    expect(fixture.received.find((message) => message.method === 'turn/steer')).toMatchObject({
+      params: {
+        threadId: 'thread-1',
+        expectedTurnId: 'owned-turn-1',
+        input: [{ type: 'text', text: 'Exact target' }],
+      },
+    })
+    adapter.dispose()
+  })
+
+  it('does not start a turn when cold resume is not idle', async () => {
+    const fixture = new AppServerFixture({ resumeStatus: 'active' })
+    const adapter = new CodexAdapter({
+      resolveExecutable: async () => ({ path: '/bundle/codex', source: 'chatgpt-bundle' }),
+      spawnProcess: () => fixture as unknown as RpcProcess,
+      idleTimeoutMs: 60_000,
+    })
+
+    await expect(
+      adapter.startColdTurn({
+        threadId: 'thread-1',
+        text: 'Continue',
+        stopEvidence: {
+          event: 'Stop',
+          observedAt: Date.now(),
+          expiresAt: Date.now() + 5_000,
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'resumeNotIdle' })
+    expect(fixture.received.filter((message) => message.method === 'turn/start')).toHaveLength(0)
+    adapter.dispose()
+  })
+
+  it('answers server requests only while the exact owned turn matches', async () => {
+    const fixture = new AppServerFixture()
+    const adapter = new CodexAdapter({
+      resolveExecutable: async () => ({ path: '/bundle/codex', source: 'chatgpt-bundle' }),
+      spawnProcess: () => fixture as unknown as RpcProcess,
+      idleTimeoutMs: 60_000,
+    })
+    await adapter.startColdTurn({
+      threadId: 'thread-1',
+      text: 'Continue',
+      stopEvidence: {
+        event: 'Stop',
+        observedAt: Date.now(),
+        expiresAt: Date.now() + 5_000,
+      },
+    })
+    fixture.serverRequest('approval-1', 'item/commandExecution/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'owned-turn-1',
+      itemId: 'item-1',
+      command: 'pwd',
+    })
+    await vi.waitFor(() => expect(adapter.getOwnedRequests()).toHaveLength(1))
+    const [pending] = adapter.getOwnedRequests()
+
+    expect(
+      adapter.answerOwnedRequest(pending.requestId, 'thread-1', 'wrong-turn', {
+        kind: 'approval',
+        decision: 'accept',
+      }),
+    ).toBe(false)
+    expect(
+      adapter.answerOwnedRequest(pending.requestId, 'thread-1', 'owned-turn-1', {
+        kind: 'approval',
+        decision: 'decline',
+      }),
+    ).toBe(true)
+    await vi.waitFor(() =>
+      expect(fixture.received).toContainEqual({
+        id: 'approval-1',
+        result: { decision: 'decline' },
+      }),
+    )
     adapter.dispose()
   })
 })

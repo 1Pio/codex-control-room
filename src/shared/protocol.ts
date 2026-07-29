@@ -68,6 +68,9 @@ export interface CodexTurn {
 
 export interface CodexThread {
   id: string;
+  sessionId?: string;
+  forkedFromId?: string | null;
+  parentThreadId?: string | null;
   /** Unix seconds on the app-server wire. */
   createdAt: number;
   /** Unix seconds on the app-server wire. */

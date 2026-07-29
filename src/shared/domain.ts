@@ -106,3 +106,159 @@ export interface VoiceTranscriptView {
   messages: readonly VoiceTranscriptMessage[];
   freshness: FreshnessTruth;
 }
+
+export interface CapabilityDecision {
+  enabled: boolean;
+  reason: string;
+}
+
+export interface SessionCapabilityMatrix {
+  observe: CapabilityDecision;
+  readTranscript: CapabilityDecision;
+  openInCodex: CapabilityDecision;
+  followUpHere: CapabilityDecision;
+  steerOwnedTurn: CapabilityDecision;
+  answerPermission: CapabilityDecision;
+}
+
+export interface HookEventView {
+  id: string;
+  eventName: string;
+  turnId: string | null;
+  agentId: string | null;
+  agentType: string | null;
+  toolName: string | null;
+  label: string;
+  observedAt: UnixMilliseconds;
+  late: boolean;
+  provenance: "codex-hook-relay";
+}
+
+export interface HookSubagentView {
+  agentId: string;
+  agentType: string | null;
+  turnId: string | null;
+  lifecycle: "working" | "stopped";
+  observedAt: UnixMilliseconds;
+}
+
+export interface PendingHookPermissionView {
+  id: string;
+  sessionId: string;
+  turnId: string | null;
+  toolName: string;
+  inputSummary: string;
+  inputComplete: boolean;
+  observedAt: UnixMilliseconds;
+  expiresAt: UnixMilliseconds;
+}
+
+export interface HookSessionView {
+  sessionId: string;
+  lifecycle: "working" | "idle" | "ended";
+  attention: "needs-you" | "none";
+  activeTurnId: string | null;
+  lastStoppedTurnId: string | null;
+  lastEvent: string;
+  pendingActions: readonly PendingHookPermissionView[];
+  recentEvents: readonly HookEventView[];
+  subagents: readonly HookSubagentView[];
+  stopEvidence: {
+    event: "Stop";
+    turnId: string | null;
+    observedAt: UnixMilliseconds;
+    expiresAt: UnixMilliseconds;
+    fresh: boolean;
+  } | null;
+  provenance: {
+    source: "codex-hook-relay";
+    trust: "unverified";
+    observedAt: UnixMilliseconds;
+    freshUntil: UnixMilliseconds;
+    fresh: boolean;
+  };
+}
+
+export interface HookRelaySnapshot {
+  observedAt: UnixMilliseconds;
+  relayState: "listening" | "stopped" | "error";
+  sessions: readonly HookSessionView[];
+  ownedTurn: OwnedTurnView | null;
+  ownedRequests: readonly OwnedPendingRequestView[];
+}
+
+export type OwnedTurnView =
+  | {
+      state: "active";
+      threadId: string;
+      turnId: string;
+      startedAt: UnixMilliseconds;
+    }
+  | {
+      state: "lost";
+      threadId: string;
+      turnId: string;
+      startedAt: UnixMilliseconds;
+      reason: string;
+    };
+
+export interface OwnedPendingRequestView {
+  requestId: string;
+  kind:
+    | "commandApproval"
+    | "fileChangeApproval"
+    | "permissionsApproval"
+    | "userInput"
+    | "mcpElicitation";
+  threadId: string;
+  turnId: string;
+  itemId: string | null;
+  observedAt: UnixMilliseconds;
+  details: Record<string, unknown>;
+}
+
+export interface CodexDoctorReport {
+  observedAt: UnixMilliseconds;
+  overall: "ready" | "attention" | "partial" | "unavailable";
+  localConfig: {
+    state: "not-installed" | "installed" | "needs-repair" | "invalid";
+    revision: string | null;
+    missingEvents: readonly string[];
+    modifiedEvents: readonly string[];
+    duplicateEvents: readonly string[];
+    error: string | null;
+  };
+  runtime: {
+    state: "available" | "unsupported" | "error";
+    executablePath: string | null;
+    executableSource: "chatgpt-bundle" | "configured" | "path" | null;
+    version: string | null;
+    processId: number | null;
+    sampledCwds: readonly string[];
+    trustedEvents: readonly string[];
+    untrustedEvents: readonly string[];
+    warnings: readonly string[];
+    errors: readonly string[];
+  };
+  relay: {
+    state: "listening" | "stopped" | "error";
+    startedAt: UnixMilliseconds | null;
+    error: string | null;
+  };
+  desktopProcess: {
+    state: "observed" | "error";
+    running: boolean;
+    count: number;
+    observedAt: UnixMilliseconds;
+  };
+  discovery: {
+    observedAt: UnixMilliseconds | null;
+    loadedThreads: number;
+    ceiling: number;
+    nextCursor: string | null;
+    truncated: boolean;
+    sourceKinds: readonly string[];
+  };
+  trustGuidance: string;
+  restartGuidance: string;
+}

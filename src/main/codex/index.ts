@@ -1,8 +1,12 @@
 export {
   CodexAdapter,
+  CodexOwnershipError,
   type CodexAdapterOptions,
   type CodexEventListener,
   type CodexRuntimeInfo,
+  type OwnedRequestAnswer,
+  type OwnedServerRequest,
+  type OwnedTurnState,
 } from './adapter'
 export {
   CHATGPT_BUNDLED_CODEX_PATH,
@@ -26,6 +30,8 @@ export {
   type CodexEvent,
   type CodexEventMethod,
   type CodexThread,
+  type HooksListParams,
+  type HooksListResult,
   type ThreadListParams,
   type ThreadListResult,
   type ThreadLoadedListParams,

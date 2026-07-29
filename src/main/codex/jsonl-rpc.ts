@@ -5,10 +5,13 @@ import {
   isRecord,
   isRpcNotification,
   isRpcResponse,
+  isRpcServerRequest,
   type RpcErrorPayload,
   type RpcId,
   type RpcNotification,
   type RpcRequest,
+  type RpcServerRequest,
+  type RpcServerRequestResult,
 } from './protocol'
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
@@ -16,6 +19,7 @@ const DEFAULT_MAX_LINE_BYTES = 4 * 1024 * 1024
 const DEFAULT_CLOSE_GRACE_MS = 500
 
 export interface RpcProcess {
+  pid?: number
   stdin: Writable
   stdout: Readable
   stderr?: Readable | null
@@ -32,6 +36,10 @@ export interface JsonlRpcConnectionOptions {
   maxLineBytes?: number
   closeGraceMs?: number
   onNotification?: (notification: RpcNotification) => void
+  onServerRequest?: (
+    request: RpcServerRequest,
+  ) => Promise<RpcServerRequestResult> | RpcServerRequestResult
+  maxServerRequests?: number
   onProtocolError?: (error: CodexProtocolError) => void
   onClose?: (error: CodexConnectionError | null) => void
 }
@@ -110,9 +118,12 @@ export class JsonlRpcConnection {
   private readonly maxLineBytes: number
   private readonly closeGraceMs: number
   private readonly onNotification?: (notification: RpcNotification) => void
+  private readonly onServerRequest?: JsonlRpcConnectionOptions['onServerRequest']
+  private readonly maxServerRequests: number
   private readonly onProtocolError?: (error: CodexProtocolError) => void
   private readonly onClose?: (error: CodexConnectionError | null) => void
   private readonly pending = new Map<RpcId, PendingRequest>()
+  private readonly pendingServerRequests = new Set<RpcId>()
 
   private nextId = 1
   private readBuffer: Buffer<ArrayBufferLike> = Buffer.alloc(0)
@@ -126,6 +137,8 @@ export class JsonlRpcConnection {
     this.maxLineBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES
     this.closeGraceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS
     this.onNotification = options.onNotification
+    this.onServerRequest = options.onServerRequest
+    this.maxServerRequests = options.maxServerRequests ?? 32
     this.onProtocolError = options.onProtocolError
     this.onClose = options.onClose
 
@@ -134,6 +147,9 @@ export class JsonlRpcConnection {
     }
     if (this.maxLineBytes <= 0 || !Number.isSafeInteger(this.maxLineBytes)) {
       throw new RangeError('maxLineBytes must be a positive safe integer')
+    }
+    if (!Number.isSafeInteger(this.maxServerRequests) || this.maxServerRequests <= 0) {
+      throw new RangeError('maxServerRequests must be a positive safe integer')
     }
 
     process.stdout.on('data', (chunk: Buffer | string) => this.consume(chunk))
@@ -251,7 +267,9 @@ export class JsonlRpcConnection {
     return id
   }
 
-  private async write(message: RpcRequest | RpcNotification): Promise<void> {
+  private async write(
+    message: RpcRequest | RpcNotification | { id: RpcId; result?: unknown; error?: RpcErrorPayload },
+  ): Promise<void> {
     let encoded: string
     try {
       encoded = `${JSON.stringify(message)}\n`
@@ -340,12 +358,42 @@ export class JsonlRpcConnection {
       return
     }
 
-    if ('id' in value && typeof value.method === 'string') {
-      this.protocolError('Codex sent an unsupported server request')
+    if (isRpcServerRequest(value)) {
+      void this.handleServerRequest(value)
       return
     }
 
     this.protocolError('Codex emitted an unrecognized JSONL record')
+  }
+
+  private async handleServerRequest(request: RpcServerRequest): Promise<void> {
+    if (this.pendingServerRequests.has(request.id)) {
+      this.protocolError('Codex reused an active server request id')
+      return
+    }
+    if (this.pendingServerRequests.size >= this.maxServerRequests) {
+      await this.write({
+        id: request.id,
+        error: { code: -32000, message: 'Control Room pending request limit reached' },
+      }).catch(() => undefined)
+      return
+    }
+    this.pendingServerRequests.add(request.id)
+    try {
+      const response = this.onServerRequest
+        ? await this.onServerRequest(request)
+        : { error: { code: -32601, message: 'Control Room does not handle this request' } }
+      if (!this.closed) await this.write({ id: request.id, ...response })
+    } catch {
+      if (!this.closed) {
+        await this.write({
+          id: request.id,
+          error: { code: -32603, message: 'Control Room request handler failed' },
+        }).catch(() => undefined)
+      }
+    } finally {
+      this.pendingServerRequests.delete(request.id)
+    }
   }
 
   private protocolError(message: string): void {
@@ -393,6 +441,7 @@ export class JsonlRpcConnection {
       request.reject(error)
     }
     this.pending.clear()
+    this.pendingServerRequests.clear()
   }
 
   private reportClose(error: CodexConnectionError | null): void {

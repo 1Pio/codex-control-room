@@ -77,6 +77,28 @@ describe('JsonlRpcConnection', () => {
     } satisfies Partial<CodexRpcError>)
   })
 
+  it('correlates server requests through an explicit bounded handler', async () => {
+    const process = new FakeRpcProcess()
+    const writes: Array<Record<string, unknown>> = []
+    process.stdin.on('data', (chunk) => writes.push(JSON.parse(chunk.toString())))
+    new JsonlRpcConnection(process as unknown as RpcProcess, {
+      onServerRequest: async (request) => ({
+        result: { decision: request.method === 'item/tool/requestUserInput' ? 'answered' : 'denied' },
+      }),
+    })
+
+    process.stdout.write(
+      `${JSON.stringify({
+        id: 'server-1',
+        method: 'item/tool/requestUserInput',
+        params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'item-1' },
+      })}\n`,
+    )
+
+    await vi.waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0]).toEqual({ id: 'server-1', result: { decision: 'answered' } })
+  })
+
   it('rejects pending reads and reports closure when the child exits', async () => {
     const process = new FakeRpcProcess()
     const connection = new JsonlRpcConnection(process as unknown as RpcProcess)

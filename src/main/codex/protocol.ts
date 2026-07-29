@@ -13,6 +13,16 @@ export interface RpcNotification {
   params?: unknown
 }
 
+export interface RpcServerRequest {
+  id: RpcId
+  method: string
+  params?: unknown
+}
+
+export type RpcServerRequestResult =
+  | { result: unknown }
+  | { error: RpcErrorPayload }
+
 export interface RpcErrorPayload {
   code: number
   message: string
@@ -84,7 +94,20 @@ export interface CodexThread {
   gitInfo: unknown | null
   name: string | null
   turns: unknown[]
+  canAcceptDirectInput?: boolean
   [key: string]: unknown
+}
+
+export interface ThreadResumeResult {
+  thread: CodexThread
+}
+
+export interface TurnStartResult {
+  turn: { id: string; status: string; [key: string]: unknown }
+}
+
+export interface TurnSteerResult {
+  turnId: string
 }
 
 export type ThreadSortKey = 'created_at' | 'updated_at' | 'recency_at'
@@ -134,6 +157,40 @@ export interface ThreadLoadedListResult {
   nextCursor: string | null
 }
 
+export interface HooksListParams {
+  cwds?: string[]
+}
+
+export interface HookMetadata {
+  key: string
+  eventName: string
+  handlerType: string
+  matcher: string | null
+  command: string | null
+  timeoutSec: number
+  statusMessage: string | null
+  additionalContextLimit: number | null
+  sourcePath: string
+  source: string
+  pluginId: string | null
+  displayOrder: number
+  enabled: boolean
+  isManaged: boolean
+  currentHash: string
+  trustStatus: string
+}
+
+export interface HooksListEntry {
+  cwd: string
+  hooks: HookMetadata[]
+  warnings: string[]
+  errors: Array<{ path: string; message: string }>
+}
+
+export interface HooksListResult {
+  data: HooksListEntry[]
+}
+
 export const CODEX_EVENT_METHODS = [
   'thread/started',
   'thread/status/changed',
@@ -161,6 +218,7 @@ export interface CodexAdapterCapabilities {
   readonly threadRead: true
   readonly threadLoadedList: true
   readonly eventSubscription: true
+  readonly hooksList: true
   readonly resumeAndSend: {
     readonly enabled: false
     readonly reason: string
@@ -180,6 +238,7 @@ export const CODEX_ADAPTER_CAPABILITIES: CodexAdapterCapabilities = Object.freez
   threadRead: true,
   threadLoadedList: true,
   eventSubscription: true,
+  hooksList: true,
   resumeAndSend: Object.freeze({
     enabled: false,
     reason: 'Original persisted Codex threads are never resumed by Control Room.',
@@ -206,6 +265,15 @@ export function isRpcResponse(value: unknown): value is RpcResponse {
 
 export function isRpcNotification(value: unknown): value is RpcNotification {
   return isRecord(value) && typeof value.method === 'string' && !('id' in value)
+}
+
+export function isRpcServerRequest(value: unknown): value is RpcServerRequest {
+  return (
+    isRecord(value) &&
+    isRpcId(value.id) &&
+    typeof value.method === 'string' &&
+    value.method.length > 0
+  )
 }
 
 export function isRpcErrorPayload(value: unknown): value is RpcErrorPayload {
