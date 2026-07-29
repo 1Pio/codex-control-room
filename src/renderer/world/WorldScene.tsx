@@ -1,19 +1,22 @@
 import { useMemo, type ReactElement } from "react"
 import { Color } from "three"
 import { CameraRig } from "./CameraRig"
-import { DEFAULT_PANEL_ANCHORS } from "./defaults"
+import { compileWorldLayout } from "./compileWorldLayout"
 import { PanelBridge } from "./PanelBridge"
 import {
   FrameMetrics,
   QualityController,
   ShadowInvalidator
 } from "./QualityController"
+import { SessionGarden } from "./SessionGarden"
+import { SunRig } from "./SunRig"
 import { WorldEnvironment } from "./WorldMaterials"
 import type {
   ResolvedDayCycle,
   WorldCameraAnchor,
   WorldFocus,
   WorldFrameMetrics,
+  WorldModel,
   WorldPanelAnchor,
   WorldPanelProjection,
   WorldQualityProfile
@@ -21,6 +24,7 @@ import type {
 
 export interface WorldSceneProps {
   focus: WorldFocus
+  worldModel?: WorldModel
   dayCycle: ResolvedDayCycle
   quality: WorldQualityProfile
   reducedMotion: boolean
@@ -29,104 +33,79 @@ export interface WorldSceneProps {
   maxPointerLookDegrees?: number
   onPanelProjectionChange?: (panels: readonly WorldPanelProjection[]) => void
   onFrameMetrics?: (metrics: WorldFrameMetrics) => void
+  onSelectSession?: (sessionId: string) => void
 }
 
 export function WorldScene({
   focus,
+  worldModel,
   dayCycle,
   quality,
   reducedMotion,
   cameraAnchors,
-  panelAnchors = DEFAULT_PANEL_ANCHORS,
+  panelAnchors,
   maxPointerLookDegrees,
   onPanelProjectionChange,
-  onFrameMetrics
+  onFrameMetrics,
+  onSelectSession
 }: WorldSceneProps): ReactElement {
+  const layout = useMemo(() => compileWorldLayout(worldModel), [worldModel])
+  const resolvedPanels = panelAnchors ?? layout.panelAnchors
+  const resolvedCameras = useMemo(
+    () => ({ ...layout.cameraAnchors, ...cameraAnchors }),
+    [cameraAnchors, layout.cameraAnchors]
+  )
   const fogColor = useMemo(
     () =>
-      new Color("#1a2a30").lerp(
-        new Color("#9aada7"),
-        0.08 + dayCycle.daylight * 0.78
+      new Color("#20333a").lerp(
+        new Color("#aebbb1"),
+        0.1 + dayCycle.daylight * 0.78
       ),
     [dayCycle.daylight]
   )
-  const sunPosition = useMemo(
-    () =>
-      [
-        dayCycle.sunDirection[0] * 42,
-        Math.max(0.08, dayCycle.sunDirection[1]) * 42,
-        dayCycle.sunDirection[2] * 42
-      ] as const,
-    [dayCycle.sunDirection]
-  )
-  const skyFill = useMemo(
-    () => new Color("#687f82").lerp(new Color("#a9c0c3"), dayCycle.daylight),
-    [dayCycle.daylight]
-  )
-  const groundFill = useMemo(
-    () => new Color("#526459").lerp(new Color("#6d705b"), dayCycle.daylight),
-    [dayCycle.daylight]
-  )
-  const sunColor = useMemo(
-    () =>
-      new Color("#ffe1ae").lerp(
-        new Color("#f09a62"),
-        Math.min(1, dayCycle.twilight * 0.88)
-      ),
-    [dayCycle.twilight]
-  )
-  const panelShadowRevision = panelAnchors
-    .map(
-      (anchor) =>
-        `${anchor.id}:${anchor.position.join(",")}:${anchor.size.join(",")}`
-    )
-    .join("|")
   const shadowRevision =
-    `${focus}:${quality.shadowMapSize}:${dayCycle.phase.toFixed(5)}:` +
-    panelShadowRevision
+    `${layout.revision}:${focus}:${quality.shadowMapSize}:` +
+    `${dayCycle.phase.toFixed(4)}:${reducedMotion}`
 
   return (
     <>
-      <fog attach="fog" args={[fogColor, 38, 82]} />
-      <directionalLight
-        position={sunPosition}
-        color={sunColor}
-        intensity={dayCycle.daylight * 2.15}
-        castShadow
-        shadow-mapSize-width={quality.shadowMapSize}
-        shadow-mapSize-height={quality.shadowMapSize}
-        shadow-camera-left={-34}
-        shadow-camera-right={34}
-        shadow-camera-top={30}
-        shadow-camera-bottom={-28}
-        shadow-camera-near={1}
-        shadow-camera-far={105}
-        shadow-bias={-0.00025}
-        shadow-normalBias={0.025}
-      />
-      <hemisphereLight
-        args={[skyFill, groundFill, 0.68 + dayCycle.daylight * 0.16]}
+      <fogExp2 attach="fog" args={[fogColor, 0.0145]} />
+      <SunRig
+        dayCycle={dayCycle}
+        quality={quality}
+        focus={focus}
+        shadowCenter={layout.shadowFocus.center}
+        overviewExtent={layout.shadowFocus.overviewExtent}
+        focusedExtent={layout.shadowFocus.focusedExtent}
       />
       <WorldEnvironment
         dayCycle={dayCycle}
         quality={quality}
         reducedMotion={reducedMotion}
+        layout={layout}
+      />
+      <SessionGarden
+        layout={layout}
+        reducedMotion={reducedMotion}
+        onSelectSession={onSelectSession}
       />
       <PanelBridge
         focus={focus}
-        anchors={panelAnchors}
+        anchors={resolvedPanels}
+        dayCycle={dayCycle}
         onProjectionChange={onPanelProjectionChange}
       />
       <CameraRig
         focus={focus}
         reducedMotion={reducedMotion}
-        anchors={cameraAnchors}
+        anchors={resolvedCameras}
         maxPointerLookDegrees={maxPointerLookDegrees}
       />
       <QualityController quality={quality} reducedMotion={reducedMotion} />
       <ShadowInvalidator
         revision={shadowRevision}
         active={dayCycle.daylight > 0.015}
+        refreshHz={reducedMotion ? 0 : quality.shadowRefreshHz}
       />
       <FrameMetrics quality={quality} onMetrics={onFrameMetrics} />
     </>

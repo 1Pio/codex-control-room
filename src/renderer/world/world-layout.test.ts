@@ -1,0 +1,206 @@
+import { describe, expect, it } from "vitest"
+import { compileWorldLayout } from "./compileWorldLayout"
+import {
+  createFoldedGrassGeometry,
+  createGrassPatches,
+  createTreeArchetypeGeometry,
+  createTreeTransforms,
+  createWindGardenTerrainGeometry,
+  sampleWindGardenTerrain,
+  terrainHeightAt
+} from "./geometry"
+import type {
+  TerrainClearance,
+  WorldModel,
+  WorldProjectSite,
+  WorldSessionInstrument
+} from "./model"
+
+function session(
+  sessionId: string,
+  projectId: string,
+  parentSessionId: string | null = null
+): WorldSessionInstrument {
+  return {
+    sessionId,
+    projectId,
+    parentSessionId,
+    title: sessionId,
+    lifecycle: parentSessionId ? "working" : "waiting",
+    status: parentSessionId ? "working" : "needs-you",
+    attentionKind: parentSessionId ? "none" : "pending-action",
+    attentionReason: parentSessionId ? null : "Approval required",
+    freshness: "fresh",
+    freshnessReason: "Owned adapter state",
+    selected: sessionId === "root-a",
+    owned: true
+  }
+}
+
+function project(
+  projectId: string,
+  sessions: readonly WorldSessionInstrument[] = []
+): WorldProjectSite {
+  return {
+    projectId,
+    status: "working",
+    needsYouCount: 0,
+    workingCount: sessions.length,
+    failedCount: 0,
+    unavailableCount: 0,
+    sessions
+  }
+}
+
+function model(sites: readonly WorldProjectSite[]): WorldModel {
+  return {
+    revision: "test-revision",
+    selectedProjectId: "project-a",
+    voiceProjectId: "project-b",
+    sites
+  }
+}
+
+describe("compiled Wind Garden layout", () => {
+  it("keeps project and session positions deterministic across input order", () => {
+    const projectA = project("project-a", [
+      session("child-a", "project-a", "root-a"),
+      session("root-a", "project-a")
+    ])
+    const projectB = project("project-b", [session("root-b", "project-b")])
+    const first = compileWorldLayout(model([projectA, projectB]))
+    const second = compileWorldLayout(model([projectB, projectA]))
+    const positions = (layout: typeof first): Record<string, readonly number[]> =>
+      Object.fromEntries(
+        layout.sites.map((site) => [
+          site.projectId,
+          [
+            ...site.center,
+            ...site.instruments.flatMap((instrument) => instrument.position)
+          ]
+        ])
+      )
+
+    expect(positions(first)).toEqual(positions(second))
+    expect(first.revision).toBe(second.revision)
+    expect(Object.isFrozen(first)).toBe(true)
+    expect(Object.isFrozen(first.sites)).toBe(true)
+    expect(Object.isFrozen(first.sites[0]?.instruments)).toBe(true)
+  })
+
+  it("settles every active camera orthogonally in front of its physical panel", () => {
+    const layout = compileWorldLayout(
+      model([project("project-a"), project("project-b")])
+    )
+    for (const focus of ["overview", "project", "voice"] as const) {
+      const panel = layout.panelAnchors.find((anchor) => anchor.focus === focus)
+      const camera = layout.cameraAnchors[focus]
+      expect(panel).toBeDefined()
+      expect(camera.target[0]).toBe(camera.position[0])
+      expect(camera.target[1]).toBe(camera.position[1])
+      expect(camera.target[2]).toBe(panel?.position[2])
+      expect(camera.position[2]).toBeGreaterThan(panel?.position[2] ?? 0)
+      expect(panel?.rotation).toEqual([0, 0, 0])
+    }
+  })
+
+  it("attaches subagents near their parent with an explicit graph depth", () => {
+    const layout = compileWorldLayout(
+      model([
+        project("project-a", [
+          session("root-a", "project-a"),
+          session("child-a", "project-a", "root-a"),
+          session("grandchild-a", "project-a", "child-a")
+        ])
+      ])
+    )
+    const instruments = new Map(
+      layout.sites[0]?.instruments.map((instrument) => [instrument.sessionId, instrument])
+    )
+    const root = instruments.get("root-a")
+    const child = instruments.get("child-a")
+    const grandchild = instruments.get("grandchild-a")
+
+    expect(root?.depth).toBe(0)
+    expect(child?.depth).toBe(1)
+    expect(grandchild?.depth).toBe(2)
+    expect(
+      Math.hypot(
+        (child?.position[0] ?? 0) - (root?.position[0] ?? 0),
+        (child?.position[2] ?? 0) - (root?.position[2] ?? 0)
+      )
+    ).toBeLessThan(1.2)
+  })
+
+  it("accepts an absent model as one frozen empty layout", () => {
+    const layout = compileWorldLayout(undefined)
+
+    expect(layout.sourceRevision).toBe("empty")
+    expect(layout.sites).toEqual([])
+    expect(layout.panelAnchors).toHaveLength(4)
+  })
+})
+
+describe("Wind Garden procedural geometry", () => {
+  it("keeps the sampler continuous while flattening site clearances", () => {
+    const targetHeight = terrainHeightAt(14, 5)
+    const clearance: TerrainClearance = {
+      id: "site:test",
+      kind: "site",
+      center: [14, 5],
+      radius: 3.5,
+      feather: 2,
+      targetHeight
+    }
+    const center = sampleWindGardenTerrain(14, 5, { clearances: [clearance] })
+    let largestStep = 0
+    let previous = terrainHeightAt(8, 5, { clearances: [clearance] })
+    for (let x = 8.02; x <= 20; x += 0.02) {
+      const next = terrainHeightAt(x, 5, { clearances: [clearance] })
+      largestStep = Math.max(largestStep, Math.abs(next - previous))
+      previous = next
+    }
+
+    expect(center.height).toBeCloseTo(targetHeight, 8)
+    expect(center.siteClearance).toBe(1)
+    expect(largestStep).toBeLessThan(0.08)
+  })
+
+  it("emits terrain masks and one shared vegetation wind attribute", () => {
+    const terrain = createWindGardenTerrainGeometry({
+      segmentsX: 18,
+      segmentsZ: 14
+    })
+    const grass = createFoldedGrassGeometry()
+    const tree = createTreeArchetypeGeometry("canopy")
+
+    expect(terrain.index).not.toBeNull()
+    expect(terrain.getAttribute("biome").itemSize).toBe(4)
+    expect(terrain.getAttribute("clearance").itemSize).toBe(2)
+    expect(terrain.getAttribute("slope").itemSize).toBe(1)
+    expect(grass.getAttribute("windWeight").count).toBe(
+      grass.getAttribute("position").count
+    )
+    expect(tree.canopy.getAttribute("windWeight").count).toBe(
+      tree.canopy.getAttribute("position").count
+    )
+
+    terrain.dispose()
+    grass.dispose()
+    tree.trunk.dispose()
+    tree.canopy.dispose()
+  })
+
+  it("creates exact deterministic grass patches and tree transforms", () => {
+    const firstPatches = createGrassPatches({ count: 180, seed: 17 })
+    const secondPatches = createGrassPatches({ count: 180, seed: 17 })
+    const firstTrees = createTreeTransforms({ count: 32, seed: 23 })
+    const secondTrees = createTreeTransforms({ count: 32, seed: 23 })
+
+    expect(firstPatches).toHaveLength(6)
+    expect(firstPatches.flatMap((patch) => patch.transforms)).toHaveLength(180)
+    expect(firstPatches).toEqual(secondPatches)
+    expect(firstTrees).toHaveLength(32)
+    expect(firstTrees).toEqual(secondTrees)
+  })
+})

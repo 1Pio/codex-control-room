@@ -71,7 +71,7 @@ describe("quality budget", () => {
 
     expect(quality.dprCap).toBe(1.5)
     expect(quality.maxDrawingBufferPixels).toBe(3_700_000)
-    expect(quality.foliageInstances).toBe(900)
+    expect(quality.foliageInstances).toBe(3_600)
   })
 })
 

@@ -10,6 +10,7 @@ import { WorldScene } from "./WorldScene"
 export function WorldCanvas({
   focus,
   timezone,
+  worldModel,
   instant,
   dayPhaseOverride,
   reducedMotion: reducedMotionOverride,
@@ -20,7 +21,8 @@ export function WorldCanvas({
   className,
   style,
   onPanelProjectionChange,
-  onFrameMetrics
+  onFrameMetrics,
+  onSelectSession
 }: WorldCanvasProps): ReactElement {
   const reducedMotion = useWorldReducedMotion(reducedMotionOverride)
   const quality = useMemo(
@@ -70,6 +72,7 @@ export function WorldCanvas({
     >
       <WorldScene
         focus={focus}
+        worldModel={worldModel}
         dayCycle={dayCycle}
         quality={quality}
         reducedMotion={reducedMotion}
@@ -78,6 +81,7 @@ export function WorldCanvas({
         maxPointerLookDegrees={maxPointerLookDegrees}
         onPanelProjectionChange={onPanelProjectionChange}
         onFrameMetrics={onFrameMetrics}
+        onSelectSession={onSelectSession}
       />
     </Canvas>
   )

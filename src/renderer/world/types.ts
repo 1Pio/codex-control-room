@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react"
+import type { ThreadStatusKind } from "../../shared/domain"
 
 export type WorldFocus = "overview" | "project" | "voice"
 
@@ -34,7 +35,14 @@ export interface WorldQualityProfile {
   name: WorldQualityName | "custom"
   dprCap: number
   maxDrawingBufferPixels: number
-  shadowMapSize: 512 | 1024
+  shadowMapSize: 512 | 1024 | 2048
+  terrainSegments: readonly [x: number, z: number]
+  meadowInstances: number
+  treeInstances: number
+  shadowRefreshHz: 0 | 4 | 8 | 15
+  atmosphereSteps: 0 | 8
+  atmosphereScale: 0.5 | 1
+  /** @deprecated Use meadowInstances. Kept for custom-profile compatibility. */
   foliageInstances: number
   animationFps: 30 | 60
   antialias: boolean
@@ -49,7 +57,54 @@ export interface WorldPanelAnchor {
   focus: WorldFocus
   position: WorldVector3
   size: readonly [width: number, height: number]
+  rotation?: WorldVector3
   visibleIn?: readonly WorldFocus[]
+}
+
+export interface WorldProjectSite {
+  projectId: string
+  status: ThreadStatusKind
+  needsYouCount: number
+  workingCount: number
+  failedCount: number
+  unavailableCount: number
+  sessions: readonly WorldSessionInstrument[]
+}
+
+export interface WorldSessionInstrument {
+  sessionId: string
+  projectId: string
+  parentSessionId: string | null
+  title: string
+  shortLabel?: string
+  lifecycle:
+    | "unknown"
+    | "working"
+    | "waiting"
+    | "idle"
+    | "completed"
+    | "interrupted"
+    | "failed"
+  lifecycleLabel?: string
+  lifecycleReason?: string
+  status: ThreadStatusKind
+  attentionKind: "none" | "signal" | "pending-action"
+  attentionReason: string | null
+  freshness: "fresh" | "stale" | "unavailable" | "error" | "persisted"
+  freshnessReason: string
+  selected: boolean
+  owned: boolean
+}
+
+/**
+ * A renderer-only, read-only projection of app truth. It never owns task state.
+ * Site coordinates are compiled deterministically from projectId and revision.
+ */
+export interface WorldModel {
+  revision: string
+  selectedProjectId: string | null
+  voiceProjectId: string | null
+  sites: readonly WorldProjectSite[]
 }
 
 export interface WorldPanelProjection {
@@ -74,6 +129,7 @@ export interface WorldFrameMetrics {
 export interface WorldCanvasProps {
   focus: WorldFocus
   timezone: string
+  worldModel?: WorldModel
   instant?: Date | number | string
   dayPhaseOverride?: number
   reducedMotion?: boolean
@@ -85,4 +141,5 @@ export interface WorldCanvasProps {
   style?: CSSProperties
   onPanelProjectionChange?: (panels: readonly WorldPanelProjection[]) => void
   onFrameMetrics?: (metrics: WorldFrameMetrics) => void
+  onSelectSession?: (sessionId: string) => void
 }

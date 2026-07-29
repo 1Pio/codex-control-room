@@ -1,8 +1,63 @@
 import { useFrame, useThree } from "@react-three/fiber"
 import { useEffect, useRef } from "react"
-import { PCFShadowMap, Quaternion, Vector3 } from "three"
+import { PCFShadowMap } from "three"
 import { calculateWorldDpr } from "./quality"
 import type { WorldFrameMetrics, WorldQualityProfile } from "./types"
+
+export function nextScheduledFrameTime(
+  previousTime: number,
+  currentTime: number,
+  targetFps: 30 | 60
+): number | null {
+  const frameInterval = 1000 / targetFps
+  const elapsed = currentTime - previousTime
+  if (elapsed < frameInterval) return null
+  return currentTime - (elapsed % frameInterval)
+}
+
+export function shadowRefreshIsDue(
+  previousTime: number,
+  currentTime: number,
+  refreshHz: 0 | 4 | 8 | 15
+): boolean {
+  if (refreshHz === 0 || !Number.isFinite(previousTime)) return false
+  return currentTime - previousTime >= 1 / refreshHz
+}
+
+export function percentile(samples: readonly number[], quantile: number): number {
+  if (samples.length === 0) return 0
+  const sorted = [...samples].sort((left, right) => left - right)
+  const boundedQuantile = Math.min(1, Math.max(0, quantile))
+  const index = Math.ceil((sorted.length - 1) * boundedQuantile)
+  return sorted[index] ?? 0
+}
+
+function observeDisplayScale(onChange: () => void): () => void {
+  let resolutionQuery: MediaQueryList | undefined
+
+  const handleResolutionChange = (): void => {
+    resolutionQuery?.removeEventListener("change", handleResolutionChange)
+    resolutionQuery = undefined
+    onChange()
+    bindResolutionQuery()
+  }
+  const bindResolutionQuery = (): void => {
+    if (typeof window.matchMedia !== "function") return
+    resolutionQuery = window.matchMedia(
+      `(resolution: ${window.devicePixelRatio}dppx)`
+    )
+    resolutionQuery.addEventListener("change", handleResolutionChange)
+  }
+
+  bindResolutionQuery()
+  window.addEventListener("resize", onChange)
+  window.visualViewport?.addEventListener("resize", onChange)
+  return () => {
+    resolutionQuery?.removeEventListener("change", handleResolutionChange)
+    window.removeEventListener("resize", onChange)
+    window.visualViewport?.removeEventListener("resize", onChange)
+  }
+}
 
 export function QualityController({
   quality,
@@ -28,8 +83,7 @@ export function QualityController({
       )
     }
     update()
-    window.addEventListener("resize", update)
-    return () => window.removeEventListener("resize", update)
+    return observeDisplayScale(update)
   }, [quality, setDpr, size.height, size.width])
 
   useEffect(() => {
@@ -40,18 +94,20 @@ export function QualityController({
   }, [gl])
 
   useEffect(() => {
-    if (reducedMotion) return
     let animationFrame: number | undefined
     let previousTime = performance.now()
-    const frameInterval = 1000 / quality.animationFps
     const stop = (): void => {
       if (animationFrame !== undefined) window.cancelAnimationFrame(animationFrame)
       animationFrame = undefined
     }
     const tick = (time: number): void => {
-      const elapsed = time - previousTime
-      if (elapsed >= frameInterval) {
-        previousTime = time - (elapsed % frameInterval)
+      const nextTime = nextScheduledFrameTime(
+        previousTime,
+        time,
+        quality.animationFps
+      )
+      if (nextTime !== null) {
+        previousTime = nextTime
         invalidate()
       }
       animationFrame = window.requestAnimationFrame(tick)
@@ -60,12 +116,30 @@ export function QualityController({
       stop()
       if (document.visibilityState === "visible") {
         previousTime = performance.now()
+        invalidate()
         animationFrame = window.requestAnimationFrame(tick)
       }
     }
-    const handleVisibility = (): void =>
-      document.visibilityState === "visible" ? start() : stop()
-    start()
+    const handleVisibility = (): void => {
+      if (document.visibilityState !== "visible") {
+        stop()
+        return
+      }
+      if (reducedMotion) {
+        invalidate()
+        return
+      }
+      start()
+    }
+    if (reducedMotion) {
+      invalidate()
+      animationFrame = window.requestAnimationFrame(() => {
+        animationFrame = undefined
+        invalidate()
+      })
+    } else {
+      start()
+    }
     document.addEventListener("visibilitychange", handleVisibility)
     return () => {
       stop()
@@ -78,26 +152,32 @@ export function QualityController({
 
 export function ShadowInvalidator({
   revision,
-  active
+  active,
+  refreshHz = 0
 }: {
   revision: string
   active: boolean
+  refreshHz?: 0 | 4 | 8 | 15
 }): null {
   const gl = useThree((state) => state.gl)
-  const previousPosition = useRef(new Vector3(Number.POSITIVE_INFINITY, 0, 0))
-  const previousQuaternion = useRef(new Quaternion())
+  const previousRefresh = useRef(Number.NaN)
 
   useEffect(() => {
     if (active) gl.shadowMap.needsUpdate = true
-  }, [active, gl, revision])
+    previousRefresh.current = Number.NaN
+  }, [active, gl, refreshHz, revision])
 
-  useFrame(({ camera }) => {
-    if (!active) return
-    const moved = previousPosition.current.distanceToSquared(camera.position) > 0.0036
-    const turned = previousQuaternion.current.angleTo(camera.quaternion) > 0.006
-    if (!moved && !turned) return
-    previousPosition.current.copy(camera.position)
-    previousQuaternion.current.copy(camera.quaternion)
+  useFrame(({ clock }) => {
+    if (!active || refreshHz === 0) return
+    const currentTime = clock.elapsedTime
+    if (!Number.isFinite(previousRefresh.current)) {
+      previousRefresh.current = currentTime
+      return
+    }
+    if (!shadowRefreshIsDue(previousRefresh.current, currentTime, refreshHz)) {
+      return
+    }
+    previousRefresh.current = currentTime
     gl.shadowMap.needsUpdate = true
   }, -0.5)
 
@@ -112,21 +192,31 @@ export function FrameMetrics({
   onMetrics?: (metrics: WorldFrameMetrics) => void
 }): null {
   const samples = useRef<number[]>([])
+  const maximumDrawCalls = useRef(0)
+  const maximumTriangles = useRef(0)
 
   useFrame(({ gl }, delta) => {
     if (!onMetrics) return
     samples.current.push(delta * 1000)
-    if (samples.current.length < 120) return
+    maximumDrawCalls.current = Math.max(
+      maximumDrawCalls.current,
+      gl.info.render.calls
+    )
+    maximumTriangles.current = Math.max(
+      maximumTriangles.current,
+      gl.info.render.triangles
+    )
+    if (samples.current.length < quality.animationFps * 2) return
 
-    const sorted = [...samples.current].sort((left, right) => left - right)
-    const p95Index = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))
     onMetrics({
       targetFps: quality.animationFps,
-      p95FrameIntervalMs: sorted[p95Index] ?? 0,
-      drawCalls: gl.info.render.calls,
-      triangles: gl.info.render.triangles
+      p95FrameIntervalMs: percentile(samples.current, 0.95),
+      drawCalls: maximumDrawCalls.current,
+      triangles: maximumTriangles.current
     })
     samples.current = []
+    maximumDrawCalls.current = 0
+    maximumTriangles.current = 0
   })
 
   return null

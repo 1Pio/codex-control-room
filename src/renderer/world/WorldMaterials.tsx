@@ -9,28 +9,43 @@ import {
 import {
   BackSide,
   Color,
-  CylinderGeometry,
   DoubleSide,
-  FrontSide,
-  IcosahedronGeometry,
   InstancedMesh,
+  MathUtils,
   Matrix4,
+  MeshStandardMaterial,
+  Object3D,
   ShaderMaterial,
   SphereGeometry,
   StaticDrawUsage,
-  UniformsLib,
-  UniformsUtils,
   Vector3
 } from "three"
 import {
-  createFoliageBladeGeometry,
-  createFoliageTransforms,
-  createGroveTransforms,
-  createTerracedBasinGeometry,
-  createWaterRibbonGeometry,
-  foliageTransformToMatrix
+  createCreekGeometry,
+  createFoldedGrassGeometry,
+  createGrassPatches,
+  createTreeArchetypeGeometry,
+  createTreeTransforms,
+  createWindGardenTerrainGeometry,
+  type FoliageTransform,
+  type GrassPatch,
+  type TreeArchetype,
+  type TreeTransform
 } from "./geometry"
+import type { CompiledWorldLayout } from "./model"
+import {
+  createWindGardenDepthMaterial,
+  createWindGardenStandardMaterial,
+  createWorldShaderUniforms,
+  type WorldShaderUniforms
+} from "./WindField"
 import type { ResolvedDayCycle, WorldQualityProfile } from "./types"
+
+function spatialRevision(layout: CompiledWorldLayout): string {
+  return `${layout.worldSize.join("x")}|${layout.sites
+    .map((site) => `${site.projectId}:${site.center.join(",")}:${site.radius}`)
+    .join("|")}`
+}
 
 const skyVertexShader = /* glsl */ `
   varying vec3 vDirection;
@@ -50,400 +65,496 @@ const skyFragmentShader = /* glsl */ `
   varying vec3 vDirection;
 
   void main() {
-    float height = clamp(normalize(vDirection).y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 nightHorizon = vec3(0.060, 0.115, 0.135);
-    vec3 nightZenith = vec3(0.018, 0.042, 0.075);
-    vec3 dayHorizon = vec3(0.61, 0.70, 0.68);
-    vec3 dayZenith = vec3(0.24, 0.42, 0.55);
+    vec3 direction = normalize(vDirection);
+    float height = clamp(direction.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 nightHorizon = vec3(0.045, 0.085, 0.105);
+    vec3 nightZenith = vec3(0.012, 0.028, 0.055);
+    vec3 dayHorizon = vec3(0.67, 0.74, 0.69);
+    vec3 dayZenith = vec3(0.25, 0.43, 0.54);
     vec3 horizon = mix(nightHorizon, dayHorizon, uDaylight);
     vec3 zenith = mix(nightZenith, dayZenith, uDaylight);
-    vec3 sky = mix(horizon, zenith, smoothstep(0.05, 0.88, height));
-    float horizonGlow = exp(-abs(vDirection.y) * 9.0) * uTwilight;
-    sky += vec3(0.62, 0.25, 0.11) * horizonGlow;
-    float sunDisc = pow(max(dot(normalize(vDirection), normalize(uSunDirection)), 0.0), 720.0);
-    sky += vec3(1.0, 0.72, 0.38) * sunDisc * (0.3 + uDaylight * 1.2);
+    vec3 sky = mix(horizon, zenith, smoothstep(0.02, 0.92, height));
+    float horizonGlow = exp(-abs(direction.y) * 8.5) * uTwilight;
+    sky += vec3(0.68, 0.29, 0.12) * horizonGlow;
+    float sunDisc = pow(max(dot(direction, normalize(uSunDirection)), 0.0), 760.0);
+    float sunHalo = pow(max(dot(direction, normalize(uSunDirection)), 0.0), 18.0);
+    sky += vec3(1.0, 0.69, 0.34) * sunDisc * (0.22 + uDaylight * 1.4);
+    sky += vec3(0.36, 0.22, 0.11) * sunHalo * uTwilight * 0.34;
     gl_FragColor = vec4(sky, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `
 
-const foliageVertexShader = /* glsl */ `
-  uniform float uTime;
-  uniform float uMotion;
-  varying float vHeight;
-  varying float vShade;
-  #include <fog_pars_vertex>
+function transformToMatrix(
+  transform: FoliageTransform,
+  target: Matrix4,
+  dummy: Object3D
+): Matrix4 {
+  dummy.position.set(transform.x, transform.y, transform.z)
+  dummy.rotation.set(0, transform.rotation, 0)
+  dummy.scale.setScalar(transform.scale)
+  dummy.updateMatrix()
+  return target.copy(dummy.matrix)
+}
 
-  void main() {
-    vec3 localPosition = position;
-    vec3 instanceOrigin = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-    float stem = clamp(position.y / 0.72, 0.0, 1.0);
-    float broadWind = sin(uTime * 0.72 + instanceOrigin.x * 0.13 + instanceOrigin.z * 0.09);
-    float detailWind = sin(uTime * 1.37 + instanceOrigin.z * 0.21) * 0.35;
-    float bend = (broadWind + detailWind) * 0.14 * uMotion * pow(stem, 1.65);
-    localPosition.x += bend;
-    localPosition.z += bend * 0.42;
-    vec4 worldPosition = modelMatrix * instanceMatrix * vec4(localPosition, 1.0);
-    vec4 mvPosition = viewMatrix * worldPosition;
-    vHeight = stem;
-    vShade = broadWind * 0.5 + 0.5;
-    gl_Position = projectionMatrix * mvPosition;
-    #include <fog_vertex>
-  }
-`
-
-const foliageFragmentShader = /* glsl */ `
-  uniform float uDaylight;
-  varying float vHeight;
-  varying float vShade;
-  #include <fog_pars_fragment>
-
-  void main() {
-    vec3 night = mix(vec3(0.045, 0.095, 0.070), vec3(0.075, 0.160, 0.100), vHeight);
-    vec3 day = mix(vec3(0.22, 0.35, 0.24), vec3(0.36, 0.50, 0.31), vHeight);
-    vec3 color = mix(night, day, uDaylight);
-    color *= 0.92 + vShade * 0.08;
-    gl_FragColor = vec4(color, 1.0);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-    #include <fog_fragment>
-  }
-`
-
-const waterVertexShader = /* glsl */ `
-  uniform float uTime;
-  uniform float uMotion;
-  varying vec2 vUv;
-  varying vec3 vWorldPosition;
-  varying float vWave;
-  #include <fog_pars_vertex>
-
-  void main() {
-    vec3 displaced = position;
-    float wave = sin(uv.y * 39.0 - uTime * 0.72 + uv.x * 4.0) * 0.032;
-    wave += sin(uv.y * 16.0 - uv.x * 7.0 + uTime * 0.42) * 0.021;
-    wave *= 0.45 + sin(uv.x * 3.14159265) * 0.55;
-    displaced.y += wave * uMotion;
-    vec4 worldPosition = modelMatrix * vec4(displaced, 1.0);
-    vec4 mvPosition = viewMatrix * worldPosition;
-    vUv = uv;
-    vWave = wave;
-    vWorldPosition = worldPosition.xyz;
-    gl_Position = projectionMatrix * mvPosition;
-    #include <fog_vertex>
-  }
-`
-
-const waterFragmentShader = /* glsl */ `
-  uniform float uDaylight;
-  uniform float uTime;
-  uniform float uMotion;
-  varying vec2 vUv;
-  varying vec3 vWorldPosition;
-  varying float vWave;
-  #include <fog_pars_fragment>
-
-  void main() {
-    vec3 viewDirection = normalize(cameraPosition - vWorldPosition);
-    float fresnel = pow(1.0 - abs(viewDirection.y), 2.4);
-    float across = abs(vUv.x - 0.5) * 2.0;
-    float channelDepth = 1.0 - smoothstep(0.18, 1.0, across);
-    float flowA = sin(vUv.y * 54.0 - uTime * 0.62 + vUv.x * 7.0) * 0.5 + 0.5;
-    float flowB = sin(vUv.y * 21.0 + uTime * 0.29 - vUv.x * 10.0) * 0.5 + 0.5;
-    float glint = smoothstep(0.82, 1.0, flowA * flowB) * uMotion;
-    vec3 nightDeep = vec3(0.018, 0.105, 0.140);
-    vec3 dayDeep = vec3(0.105, 0.345, 0.390);
-    vec3 color = mix(nightDeep, dayDeep, uDaylight);
-    color += vec3(0.075, 0.105, 0.075) * across;
-    color -= vec3(0.018, 0.025, 0.018) * channelDepth;
-    color += vec3(0.16, 0.23, 0.22) * fresnel;
-    color += vec3(0.055, 0.075, 0.070) * glint;
-    color += vec3(vWave * 0.18);
-    gl_FragColor = vec4(color, 1.0);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-    #include <fog_fragment>
-  }
-`
-
-export function AnalyticSky({ dayCycle }: { dayCycle: ResolvedDayCycle }): ReactElement {
-  const material = useRef<ShaderMaterial>(null)
-  const geometry = useMemo(() => new SphereGeometry(92, 24, 12), [])
-  const uniforms = useMemo(
-    () => ({
-      uDaylight: { value: dayCycle.daylight },
-      uTwilight: { value: dayCycle.twilight },
-      uSunDirection: { value: new Vector3(...dayCycle.sunDirection) }
-    }),
-    []
+export function AnalyticSky({
+  uniforms
+}: {
+  uniforms: WorldShaderUniforms
+}): ReactElement {
+  const geometry = useMemo(() => new SphereGeometry(112, 28, 14), [])
+  const material = useMemo(
+    () =>
+      new ShaderMaterial({
+        uniforms: {
+          uDaylight: uniforms.uDaylight,
+          uTwilight: uniforms.uTwilight,
+          uSunDirection: uniforms.uSunDirection
+        },
+        vertexShader: skyVertexShader,
+        fragmentShader: skyFragmentShader,
+        side: BackSide,
+        depthWrite: false,
+        depthTest: false,
+        fog: false
+      }),
+    [uniforms]
   )
-
-  useEffect(() => () => geometry.dispose(), [geometry])
-  useEffect(() => {
-    if (!material.current) return
-    material.current.uniforms.uDaylight.value = dayCycle.daylight
-    material.current.uniforms.uTwilight.value = dayCycle.twilight
-    material.current.uniforms.uSunDirection.value.set(...dayCycle.sunDirection)
-  }, [dayCycle])
-
+  useEffect(
+    () => () => {
+      geometry.dispose()
+      material.dispose()
+    },
+    [geometry, material]
+  )
   return (
-    <mesh geometry={geometry} frustumCulled={false} renderOrder={-1000}>
-      <shaderMaterial
-        ref={material}
-        uniforms={uniforms}
-        vertexShader={skyVertexShader}
-        fragmentShader={skyFragmentShader}
-        side={BackSide}
-        depthWrite={false}
-        depthTest={false}
-      />
-    </mesh>
+    <mesh geometry={geometry} material={material} frustumCulled={false} renderOrder={-1000} />
   )
 }
 
-export function FacetedTerrain({
-  dayCycle
+function WindGardenTerrain({
+  layout,
+  quality,
+  uniforms,
+  daylight
 }: {
-  dayCycle: ResolvedDayCycle
+  layout: CompiledWorldLayout
+  quality: WorldQualityProfile
+  uniforms: WorldShaderUniforms
+  daylight: number
 }): ReactElement {
-  const geometry = useMemo(() => createTerracedBasinGeometry(), [])
-  useEffect(() => () => geometry.dispose(), [geometry])
-
+  const placementRevision = spatialRevision(layout)
+  const geometry = useMemo(
+    () =>
+      createWindGardenTerrainGeometry({
+        width: layout.worldSize[0],
+        depth: layout.worldSize[1],
+        segmentsX: quality.terrainSegments[0],
+        segmentsZ: quality.terrainSegments[1],
+        skirtDepth: 5.5,
+        clearances: layout.clearances
+      }),
+    [placementRevision, quality.terrainSegments]
+  )
+  const material = useMemo(
+    () =>
+      createWindGardenStandardMaterial({
+        color: "#ffffff",
+        roughness: 0.91,
+        vertexColors: true,
+        fogUniforms: uniforms,
+        emissive: "#203a31",
+        emissiveIntensity: 0.05
+      }),
+    [uniforms]
+  )
+  useEffect(() => {
+    material.emissiveIntensity = 0.075 + (1 - daylight) * 0.12
+  }, [daylight, material])
+  useEffect(
+    () => () => {
+      geometry.dispose()
+      material.dispose()
+    },
+    [geometry, material]
+  )
   return (
     <mesh
       name="world-panel-occluder"
       geometry={geometry}
-      receiveShadow
+      material={material}
       castShadow
-      userData={{ panelOccluder: true }}
-    >
-      <meshStandardMaterial
-        vertexColors
-        flatShading
-        emissive="#29483d"
-        emissiveIntensity={0.04 + (1 - dayCycle.daylight) * 0.36}
-        roughness={0.94}
-        metalness={0}
-      />
-    </mesh>
+      receiveShadow
+    />
   )
 }
 
-export function FacetedGrove({
-  count,
-  dayCycle
+function Meadow({
+  layout,
+  quality,
+  uniforms
 }: {
-  count: number
-  dayCycle: ResolvedDayCycle
+  layout: CompiledWorldLayout
+  quality: WorldQualityProfile
+  uniforms: WorldShaderUniforms
 }): ReactElement {
-  const trunks = useRef<InstancedMesh>(null)
-  const crowns = useRef<InstancedMesh>(null)
-  const transforms = useMemo(() => createGroveTransforms(count), [count])
-  const trunkGeometry = useMemo(() => {
-    const geometry = new CylinderGeometry(0.13, 0.2, 1.35, 5, 1, false)
-    geometry.translate(0, 0.675, 0)
-    return geometry
-  }, [])
-  const crownGeometry = useMemo(() => {
-    const geometry = new IcosahedronGeometry(0.72, 0)
-    geometry.scale(1, 1.3, 1)
-    geometry.translate(0, 2.02, 0)
-    return geometry
-  }, [])
+  const placementRevision = spatialRevision(layout)
+  const meshes = useRef(new Map<number, InstancedMesh>())
+  const geometry = useMemo(() => createFoldedGrassGeometry(), [])
+  const patches = useMemo(
+    () =>
+      createGrassPatches({
+        count: quality.meadowInstances,
+        width: layout.worldSize[0],
+        depth: layout.worldSize[1],
+        patchColumns: 3,
+        patchRows: 2,
+        clearances: layout.clearances,
+        seed: 0x77696e64
+      }),
+    [placementRevision, quality.meadowInstances]
+  )
+  const material = useMemo(
+    () =>
+      createWindGardenStandardMaterial({
+        color: "#86a66f",
+        roughness: 0.84,
+        vertexColors: true,
+        side: DoubleSide,
+        wind: { uniforms, stiffness: 0.42 },
+        fogUniforms: uniforms,
+        emissive: "#315438",
+        emissiveIntensity: 0.24
+      }),
+    [uniforms]
+  )
 
   useLayoutEffect(() => {
     const matrix = new Matrix4()
+    const dummy = new Object3D()
+    const low = new Color("#66845d")
+    const high = new Color("#a4bc78")
+    const tint = new Color()
+    for (const patch of patches) {
+      const mesh = meshes.current.get(patch.index)
+      if (!mesh) continue
+      patch.transforms.forEach((transform, index) => {
+        mesh.setMatrixAt(index, transformToMatrix(transform, matrix, dummy))
+        tint.copy(low).lerp(high, transform.tint)
+        mesh.setColorAt(index, tint)
+      })
+      mesh.instanceMatrix.setUsage(StaticDrawUsage)
+      mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+      mesh.computeBoundingBox()
+      mesh.computeBoundingSphere()
+    }
+  }, [patches])
+  useEffect(
+    () => () => {
+      geometry.dispose()
+      material.dispose()
+    },
+    [geometry, material]
+  )
+
+  return (
+    <group name="wind-meadow">
+      {patches.map((patch: GrassPatch) => (
+        <instancedMesh
+          key={patch.index}
+          ref={(mesh) => {
+            if (mesh) meshes.current.set(patch.index, mesh)
+            else meshes.current.delete(patch.index)
+          }}
+          args={[geometry, material, patch.transforms.length]}
+          receiveShadow
+        />
+      ))}
+    </group>
+  )
+}
+
+function TreeBatch({
+  archetype,
+  transforms,
+  uniforms
+}: {
+  archetype: TreeArchetype
+  transforms: readonly TreeTransform[]
+  uniforms: WorldShaderUniforms
+}): ReactElement {
+  const trunks = useRef<InstancedMesh>(null)
+  const canopies = useRef<InstancedMesh>(null)
+  const geometry = useMemo(() => createTreeArchetypeGeometry(archetype), [archetype])
+  const trunkMaterial = useMemo(
+    () =>
+      createWindGardenStandardMaterial({
+        color: "#8a7656",
+        roughness: 0.94,
+        vertexColors: true,
+        wind: { uniforms, stiffness: 0.2 },
+        fogUniforms: uniforms
+      }),
+    [uniforms]
+  )
+  const canopyMaterial = useMemo(
+    () =>
+      createWindGardenStandardMaterial({
+        color: "#62825a",
+        roughness: 0.82,
+        vertexColors: true,
+        wind: { uniforms, stiffness: 0.32 },
+        fogUniforms: uniforms,
+        emissive: "#2c5334",
+        emissiveIntensity: 0.18
+      }),
+    [uniforms]
+  )
+  const trunkDepthMaterial = useMemo(
+    () => createWindGardenDepthMaterial(uniforms, 0.2),
+    [uniforms]
+  )
+  const canopyDepthMaterial = useMemo(
+    () => createWindGardenDepthMaterial(uniforms, 0.32),
+    [uniforms]
+  )
+
+  useLayoutEffect(() => {
+    const matrix = new Matrix4()
+    const dummy = new Object3D()
+    const barkLow = new Color("#554835")
+    const barkHigh = new Color("#806c4e")
+    const leafLow = new Color("#476849")
+    const leafHigh = new Color("#86a366")
+    const tint = new Color()
     transforms.forEach((transform, index) => {
-      foliageTransformToMatrix(transform, matrix)
-      trunks.current?.setMatrixAt(index, matrix)
-      crowns.current?.setMatrixAt(index, matrix)
+      const next = transformToMatrix(transform, matrix, dummy)
+      trunks.current?.setMatrixAt(index, next)
+      canopies.current?.setMatrixAt(index, next)
+      tint.copy(barkLow).lerp(barkHigh, transform.tint)
+      trunks.current?.setColorAt(index, tint)
+      tint.copy(leafLow).lerp(leafHigh, transform.tint)
+      canopies.current?.setColorAt(index, tint)
     })
-    for (const mesh of [trunks.current, crowns.current]) {
+    for (const mesh of [trunks.current, canopies.current]) {
       if (!mesh) continue
       mesh.instanceMatrix.setUsage(StaticDrawUsage)
       mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+      mesh.computeBoundingBox()
       mesh.computeBoundingSphere()
     }
   }, [transforms])
   useEffect(
     () => () => {
-      trunkGeometry.dispose()
-      crownGeometry.dispose()
+      geometry.trunk.dispose()
+      geometry.canopy.dispose()
+      trunkMaterial.dispose()
+      canopyMaterial.dispose()
+      trunkDepthMaterial.dispose()
+      canopyDepthMaterial.dispose()
     },
-    [crownGeometry, trunkGeometry]
+    [canopyDepthMaterial, canopyMaterial, geometry, trunkDepthMaterial, trunkMaterial]
   )
 
   return (
-    <group name="faceted-grove">
+    <group name={`tree-archetype:${archetype}`}>
       <instancedMesh
         ref={trunks}
-        args={[trunkGeometry, undefined, transforms.length]}
+        args={[geometry.trunk, trunkMaterial, transforms.length]}
+        customDepthMaterial={trunkDepthMaterial}
         castShadow
         receiveShadow
-      >
-        <meshStandardMaterial
-          color="#665b45"
-          roughness={0.96}
-          flatShading
-          emissive="#3b3024"
-          emissiveIntensity={(1 - dayCycle.daylight) * 0.46}
-        />
-      </instancedMesh>
+      />
       <instancedMesh
-        ref={crowns}
-        args={[crownGeometry, undefined, transforms.length]}
+        ref={canopies}
+        args={[geometry.canopy, canopyMaterial, transforms.length]}
+        customDepthMaterial={canopyDepthMaterial}
         castShadow
         receiveShadow
-      >
-        <meshStandardMaterial
-          color="#46634c"
-          roughness={0.91}
-          flatShading
-          emissive="#294a36"
-          emissiveIntensity={0.05 + (1 - dayCycle.daylight) * 0.54}
-        />
-      </instancedMesh>
+      />
     </group>
   )
 }
 
-export function SparseFoliage({
-  count,
-  dayCycle,
-  reducedMotion
+function CanopyGarden({
+  layout,
+  quality,
+  uniforms
 }: {
-  count: number
-  dayCycle: ResolvedDayCycle
-  reducedMotion: boolean
+  layout: CompiledWorldLayout
+  quality: WorldQualityProfile
+  uniforms: WorldShaderUniforms
 }): ReactElement {
-  const mesh = useRef<InstancedMesh>(null)
-  const material = useRef<ShaderMaterial>(null)
-  const geometry = useMemo(() => createFoliageBladeGeometry(), [])
-  const transforms = useMemo(() => createFoliageTransforms(count), [count])
-  const elapsed = useRef(0)
-  const uniforms = useMemo(
-    () => ({
-      ...UniformsUtils.clone(UniformsLib.fog),
-      uTime: { value: 0 },
-      uMotion: { value: reducedMotion ? 0 : 1 },
-      uDaylight: { value: dayCycle.daylight }
-    }),
-    []
+  const placementRevision = spatialRevision(layout)
+  const trees = useMemo(
+    () =>
+      createTreeTransforms({
+        count: quality.treeInstances,
+        width: layout.worldSize[0],
+        depth: layout.worldSize[1],
+        clearances: layout.clearances,
+        seed: 0x63616e6f
+      }),
+    [placementRevision, quality.treeInstances]
   )
-
-  useLayoutEffect(() => {
-    if (!mesh.current) return
-    const matrix = new Matrix4()
-    transforms.forEach((transform, index) => {
-      mesh.current?.setMatrixAt(index, foliageTransformToMatrix(transform, matrix))
-    })
-    mesh.current.instanceMatrix.setUsage(StaticDrawUsage)
-    mesh.current.instanceMatrix.needsUpdate = true
-    mesh.current.computeBoundingSphere()
-  }, [transforms])
-  useEffect(() => () => geometry.dispose(), [geometry])
-  useEffect(() => {
-    if (!material.current) return
-    material.current.uniforms.uMotion.value = reducedMotion ? 0 : 1
-    material.current.uniforms.uDaylight.value = dayCycle.daylight
-  }, [dayCycle.daylight, reducedMotion])
-  useFrame((_, delta) => {
-    if (!material.current || reducedMotion) return
-    elapsed.current += delta
-    material.current.uniforms.uTime.value = elapsed.current
-  })
-
+  const byArchetype = useMemo(
+    () => ({
+      canopy: trees.filter((tree) => tree.archetype === "canopy"),
+      garden: trees.filter((tree) => tree.archetype === "garden"),
+      ridge: trees.filter((tree) => tree.archetype === "ridge")
+    }),
+    [trees]
+  )
   return (
-    <instancedMesh
-      ref={mesh}
-      args={[geometry, undefined, transforms.length]}
-    >
-      <shaderMaterial
-        ref={material}
-        uniforms={uniforms}
-        vertexShader={foliageVertexShader}
-        fragmentShader={foliageFragmentShader}
-        side={DoubleSide}
-        fog
-      />
-    </instancedMesh>
+    <group name="canopy-garden">
+      {(Object.keys(byArchetype) as TreeArchetype[]).map((archetype) => (
+        <TreeBatch
+          key={archetype}
+          archetype={archetype}
+          transforms={byArchetype[archetype]}
+          uniforms={uniforms}
+        />
+      ))}
+    </group>
   )
 }
 
-export function WaterRibbon({
-  dayCycle,
-  reducedMotion
-}: {
-  dayCycle: ResolvedDayCycle
-  reducedMotion: boolean
-}): ReactElement {
-  const material = useRef<ShaderMaterial>(null)
-  const geometry = useMemo(() => createWaterRibbonGeometry(), [])
-  const elapsed = useRef(0)
-  const uniforms = useMemo(
-    () => ({
-      ...UniformsUtils.clone(UniformsLib.fog),
-      uTime: { value: 0 },
-      uMotion: { value: reducedMotion ? 0 : 1 },
-      uDaylight: { value: dayCycle.daylight }
-    }),
-    []
-  )
-
-  useEffect(() => () => geometry.dispose(), [geometry])
-  useEffect(() => {
-    if (!material.current) return
-    material.current.uniforms.uMotion.value = reducedMotion ? 0 : 1
-    material.current.uniforms.uDaylight.value = dayCycle.daylight
-  }, [dayCycle.daylight, reducedMotion])
-  useFrame((_, delta) => {
-    if (!material.current || reducedMotion) return
-    elapsed.current += delta
-    material.current.uniforms.uTime.value = elapsed.current
+function createCreekMaterial(uniforms: WorldShaderUniforms): MeshStandardMaterial {
+  const material = createWindGardenStandardMaterial({
+    color: "#4f8989",
+    roughness: 0.24,
+    metalness: 0.02,
+    fogUniforms: uniforms,
+    emissive: "#173b43",
+    emissiveIntensity: 0.08
   })
+  const baseCompile = material.onBeforeCompile
+  material.onBeforeCompile = (shader, renderer) => {
+    baseCompile(shader, renderer)
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        /* glsl */ `
+          #include <common>
+          varying vec2 vWindGardenWaterUv;
+          uniform float uWorldTime;
+          uniform float uMotionScale;
+        `
+      )
+      .replace(
+        "#include <begin_vertex>",
+        /* glsl */ `
+          #include <begin_vertex>
+          vWindGardenWaterUv = uv;
+          float creekWave = sin(uv.y * 43.0 - uWorldTime * 0.78 + uv.x * 5.0) * 0.026;
+          creekWave += sin(uv.y * 17.0 + uWorldTime * 0.39 - uv.x * 8.0) * 0.017;
+          transformed.y += creekWave * uMotionScale;
+        `
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        /* glsl */ `
+          #include <common>
+          varying vec2 vWindGardenWaterUv;
+          uniform float uWorldTime;
+          uniform float uMotionScale;
+          uniform float uDaylight;
+        `
+      )
+      .replace(
+        "#include <color_fragment>",
+        /* glsl */ `
+          #include <color_fragment>
+          float creekAcross = abs(vWindGardenWaterUv.x - 0.5) * 2.0;
+          float creekFlow = sin(vWindGardenWaterUv.y * 58.0 - uWorldTime * 0.68 + vWindGardenWaterUv.x * 6.0) * 0.5 + 0.5;
+          vec3 creekDeep = mix(vec3(0.035, 0.15, 0.18), vec3(0.16, 0.42, 0.41), uDaylight);
+          vec3 creekShallow = mix(vec3(0.08, 0.18, 0.17), vec3(0.29, 0.49, 0.39), uDaylight);
+          diffuseColor.rgb = mix(creekDeep, creekShallow, smoothstep(0.1, 1.0, creekAcross));
+          diffuseColor.rgb += creekFlow * 0.025 * uMotionScale;
+        `
+      )
+  }
+  material.customProgramCacheKey = () => "wind-garden-creek:v3"
+  return material
+}
 
-  return (
-    <mesh geometry={geometry} renderOrder={2}>
-      <shaderMaterial
-        ref={material}
-        uniforms={uniforms}
-        vertexShader={waterVertexShader}
-        fragmentShader={waterFragmentShader}
-        side={FrontSide}
-        fog
-      />
-    </mesh>
+function Creek({
+  layout,
+  uniforms
+}: {
+  layout: CompiledWorldLayout
+  uniforms: WorldShaderUniforms
+}): ReactElement {
+  const placementRevision = spatialRevision(layout)
+  const geometry = useMemo(
+    () =>
+      createCreekGeometry({
+        length: layout.worldSize[1],
+        segments: 144,
+        halfWidth: 0.98,
+        clearances: layout.clearances
+      }),
+    [placementRevision]
   )
+  const material = useMemo(() => createCreekMaterial(uniforms), [uniforms])
+  useEffect(
+    () => () => {
+      geometry.dispose()
+      material.dispose()
+    },
+    [geometry, material]
+  )
+  return <mesh geometry={geometry} material={material} receiveShadow renderOrder={2} />
 }
 
 export function WorldEnvironment({
   dayCycle,
   quality,
-  reducedMotion
+  reducedMotion,
+  layout
 }: {
   dayCycle: ResolvedDayCycle
   quality: WorldQualityProfile
   reducedMotion: boolean
+  layout: CompiledWorldLayout
 }): ReactElement {
+  const uniforms = useMemo(() => createWorldShaderUniforms(), [])
+  const elapsed = useRef(0)
+
+  useEffect(() => {
+    uniforms.uMotionScale.value = reducedMotion ? 0 : 1
+    uniforms.uDaylight.value = dayCycle.daylight
+    uniforms.uTwilight.value = dayCycle.twilight
+    uniforms.uSunDirection.value.set(...dayCycle.sunDirection).normalize()
+    uniforms.uAtmosphereColor.value
+      .set("#293b43")
+      .lerp(new Color("#aebbb1"), 0.12 + dayCycle.daylight * 0.78)
+    uniforms.uFogHeightDensity.value = 0.024 + (1 - dayCycle.daylight) * 0.014
+  }, [dayCycle, reducedMotion, uniforms])
+  useFrame((_, delta) => {
+    if (reducedMotion) return
+    elapsed.current += Math.min(delta, 1 / 15)
+    uniforms.uWorldTime.value = elapsed.current
+    const slowGust = Math.sin(elapsed.current * 0.19) * 0.5 + 0.5
+    uniforms.uWindStrength.value = 0.72 + slowGust * 0.34
+  })
+
   return (
     <>
-      <AnalyticSky dayCycle={dayCycle} />
-      <FacetedTerrain dayCycle={dayCycle} />
-      <SparseFoliage
-        count={quality.foliageInstances}
-        dayCycle={dayCycle}
-        reducedMotion={reducedMotion}
+      <AnalyticSky uniforms={uniforms} />
+      <WindGardenTerrain
+        layout={layout}
+        quality={quality}
+        uniforms={uniforms}
+        daylight={dayCycle.daylight}
       />
-      <FacetedGrove
-        count={
-          quality.foliageInstances === 0
-            ? 0
-            : Math.max(8, Math.round(quality.foliageInstances / 25))
-        }
-        dayCycle={dayCycle}
-      />
-      <WaterRibbon dayCycle={dayCycle} reducedMotion={reducedMotion} />
+      <Meadow layout={layout} quality={quality} uniforms={uniforms} />
+      <CanopyGarden layout={layout} quality={quality} uniforms={uniforms} />
+      <Creek layout={layout} uniforms={uniforms} />
     </>
   )
 }
