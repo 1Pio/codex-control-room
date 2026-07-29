@@ -3,6 +3,7 @@ import { CodexAdapter, CodexRpcError } from '../codex'
 import {
   CODEX_HOOK_EVENTS,
   CONTROL_ROOM_HOOK_TAG,
+  expectedControlRoomHook,
   inspectControlRoomHooks,
 } from './codex-hook-config'
 import type { HookRelay } from './hook-relay'
@@ -67,50 +68,64 @@ export class CodexDoctor {
     let trustedEvents: string[] = []
     let untrustedEvents: string[] = []
     let warnings: string[] = []
-    let errors: string[] = []
+    let errors: string[] = local.compatibilityError ? [local.compatibilityError] : []
     let allScopesTrusted = false
     try {
       const listed = await this.adapter.listHooks({ cwds: boundedCwds })
-      const expected = new Set<string>(CODEX_HOOK_EVENTS)
-      const scopeResults: boolean[] = []
+      const expected = CODEX_HOOK_EVENTS.map((event) =>
+        expectedControlRoomHook(event, this.socketPath),
+      )
+      const scopeResults = new Map<string, boolean[]>()
       for (const scope of listed.data) {
         warnings.push(...scope.warnings.map((warning) => boundedText(warning)))
         errors.push(...scope.errors.map((error) => boundedText(error.message)))
-        const trustedInScope = new Set<string>()
-        let scopeHasUntrusted = false
-        for (const hook of scope.hooks) {
-          if (
-            !hook.command?.trimStart().startsWith(`${CONTROL_ROOM_HOOK_TAG} `) ||
-            hook.sourcePath !== this.hooksPath ||
-            !expected.has(hook.eventName)
-          ) {
-            continue
-          }
-          if (
-            hook.enabled &&
-            (hook.trustStatus === 'trusted' || hook.trustStatus === 'managed')
-          ) {
-            trustedEvents.push(hook.eventName)
-            trustedInScope.add(hook.eventName)
+        let scopeTrusted = true
+        for (const expectedHook of expected) {
+          const candidates = scope.hooks.filter(
+            (hook) =>
+              hook.eventName === expectedHook.eventName &&
+              hook.command?.trimStart().startsWith(`${CONTROL_ROOM_HOOK_TAG} `),
+          )
+          const exactCandidates = candidates.filter(
+            (hook) =>
+              hook.handlerType === expectedHook.handlerType &&
+              hook.matcher === expectedHook.matcher &&
+              hook.command === expectedHook.command &&
+              hook.timeoutSec === expectedHook.timeoutSec &&
+              hook.statusMessage === expectedHook.statusMessage &&
+              hook.additionalContextLimit === expectedHook.additionalContextLimit &&
+              hook.sourcePath === this.hooksPath &&
+              hook.enabled &&
+              hook.currentHash === expectedHook.currentHash &&
+              (hook.trustStatus === 'trusted' || hook.trustStatus === 'managed'),
+          )
+          if (candidates.length === 1 && exactCandidates.length === 1) {
+            trustedEvents.push(expectedHook.configEventName)
           } else {
-            untrustedEvents.push(hook.eventName)
-            scopeHasUntrusted = true
+            scopeTrusted = false
+            untrustedEvents.push(expectedHook.configEventName)
           }
         }
-        scopeResults.push(
-          !scopeHasUntrusted &&
-            trustedInScope.size === expected.size &&
-            [...expected].every((event) => trustedInScope.has(event)),
-        )
+        const prior = scopeResults.get(scope.cwd) ?? []
+        prior.push(scopeTrusted)
+        scopeResults.set(scope.cwd, prior)
       }
-      const expectedScopes = Math.max(1, boundedCwds.length)
       allScopesTrusted =
-        listed.data.length >= expectedScopes && scopeResults.every(Boolean)
+        boundedCwds.length > 0
+          ? listed.data.length === boundedCwds.length &&
+            scopeResults.size === boundedCwds.length &&
+            boundedCwds.every((cwd) => {
+                const results = scopeResults.get(cwd)
+                return results?.length === 1 && results[0] === true
+              })
+          : listed.data.length > 0 && [...scopeResults.values()].every(
+              (results) => results.length === 1 && results[0] === true,
+            )
       trustedEvents = [...new Set(trustedEvents)].sort()
       untrustedEvents = [...new Set(untrustedEvents)].sort()
     } catch (error) {
       runtimeState = error instanceof CodexRpcError && error.code === -32601 ? 'unsupported' : 'error'
-      errors = [boundedText(error instanceof Error ? error.message : 'hooks/list failed')]
+      errors.push(boundedText(error instanceof Error ? error.message : 'hooks/list failed'))
     }
 
     const runtime = this.adapter.getRuntimeInfo()
@@ -118,10 +133,15 @@ export class CodexDoctor {
     const allTrusted =
       runtimeState === 'available' &&
       allScopesTrusted &&
+      errors.length === 0 &&
       untrustedEvents.length === 0 &&
       trustedEvents.length === expectedEvents.size &&
       trustedEvents.every((event) => expectedEvents.has(event))
-    const ready = local.state === 'installed' && allTrusted && relay.state === 'listening'
+    const ready =
+      local.state === 'installed' &&
+      local.compatibilityError === null &&
+      allTrusted &&
+      relay.state === 'listening'
     const overall: CodexDoctorReport['overall'] = ready
       ? 'ready'
       : !runtime && runtimeState === 'error' && relay.state !== 'listening'
@@ -139,7 +159,7 @@ export class CodexDoctor {
         missingEvents: local.missingEvents,
         modifiedEvents: local.modifiedEvents,
         duplicateEvents: local.duplicateEvents,
-        error: local.error,
+        error: local.error ?? local.compatibilityError,
       },
       runtime: {
         state: runtimeState,
@@ -148,6 +168,7 @@ export class CodexDoctor {
         version: runtime?.version ?? null,
         processId: runtime?.processId ?? null,
         sampledCwds: boundedCwds,
+        allScopesTrusted,
         trustedEvents,
         untrustedEvents,
         warnings: [...new Set(warnings)].slice(0, 64),

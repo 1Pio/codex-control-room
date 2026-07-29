@@ -65,6 +65,12 @@ const bridge: ControlRoomBridge = {
       turnId,
       answer,
     ),
+  releaseLostOwnedTurn: (threadId, turnId) =>
+    ipcRenderer.invoke(
+      CONTROL_ROOM_CHANNELS.releaseLostOwnedTurn,
+      threadId,
+      turnId,
+    ),
 };
 
 contextBridge.exposeInMainWorld("controlRoom", bridge);

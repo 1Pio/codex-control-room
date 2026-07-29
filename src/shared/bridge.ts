@@ -1,4 +1,8 @@
-import type { AppPreferences } from "./preferences";
+import type {
+  AppPreferences,
+  SpatialPanelFocus,
+  SpatialPanelPlacement,
+} from "./preferences";
 import type {
   CodexDoctorReport,
   HookRelaySnapshot,
@@ -30,6 +34,7 @@ export const CONTROL_ROOM_CHANNELS = {
   startColdTurn: "control-room:start-cold-turn",
   steerOwnedTurn: "control-room:steer-owned-turn",
   answerOwnedRequest: "control-room:answer-owned-request",
+  releaseLostOwnedTurn: "control-room:release-lost-owned-turn",
 } as const;
 
 export interface RuntimeSummary {
@@ -104,6 +109,10 @@ export type PreferencesPatch = Partial<
   Pick<AppPreferences, "rendering" | "time" | "voiceRolloutFollowerEnabled">
 > & {
   selectedThreadId?: string | null;
+  panelPlacement?: {
+    focus: SpatialPanelFocus;
+    placement: SpatialPanelPlacement;
+  };
 };
 
 export type MutationResponse =
@@ -161,6 +170,10 @@ export interface ControlRoomBridge {
     threadId: string,
     turnId: string,
     answer: OwnedRequestAnswer,
+  ): Promise<{ ok: boolean; status?: "submitted"; error?: string }>;
+  releaseLostOwnedTurn?(
+    threadId: string,
+    turnId: string,
   ): Promise<{ ok: boolean; error?: string }>;
 }
 

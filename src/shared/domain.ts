@@ -146,9 +146,13 @@ export interface PendingHookPermissionView {
   id: string;
   sessionId: string;
   turnId: string | null;
+  agentId: string | null;
   toolName: string;
+  cwd: string | null;
   inputSummary: string;
   inputComplete: boolean;
+  allowEligible: boolean;
+  configRevision: string | null;
   observedAt: UnixMilliseconds;
   expiresAt: UnixMilliseconds;
 }
@@ -166,9 +170,17 @@ export interface HookSessionView {
   stopEvidence: {
     event: "Stop";
     turnId: string | null;
+    agentId: null;
     observedAt: UnixMilliseconds;
     expiresAt: UnixMilliseconds;
     fresh: boolean;
+  } | null;
+  shutdownEvidence: {
+    stopTurnId: string | null;
+    stopAgentId: null;
+    stopObservedAt: UnixMilliseconds;
+    sessionEndObservedAt: UnixMilliseconds;
+    configRevision: string;
   } | null;
   provenance: {
     source: "codex-hook-relay";
@@ -176,6 +188,8 @@ export interface HookSessionView {
     observedAt: UnixMilliseconds;
     freshUntil: UnixMilliseconds;
     fresh: boolean;
+    configRevision: string | null;
+    controlEligible: boolean;
   };
 }
 
@@ -200,7 +214,65 @@ export type OwnedTurnView =
       turnId: string;
       startedAt: UnixMilliseconds;
       reason: string;
+      transportActive: boolean;
     };
+
+export type OwnedRequestAllowedDecision =
+  | "accept"
+  | "acceptForSession"
+  | "decline"
+  | "cancel"
+  | "grantTurn"
+  | "grantSession"
+  | "deny"
+  | "submit";
+
+export type OwnedRequestPresentation =
+  | {
+      kind: "command";
+      command: string | null;
+      cwd: string | null;
+      reason: string | null;
+      environmentId: string | null;
+      approvalId: string | null;
+      networkApprovalContext: Record<string, unknown> | null;
+      commandActions: readonly Record<string, unknown>[] | null;
+      additionalPermissions: Record<string, unknown> | null;
+      proposedExecpolicyAmendment: Record<string, unknown> | null;
+      proposedNetworkPolicyAmendments: readonly Record<string, unknown>[] | null;
+    }
+  | {
+      kind: "file-change";
+      reason: string | null;
+      grantRoot: string | null;
+    }
+  | {
+      kind: "permissions";
+      cwd: string | null;
+      reason: string | null;
+      environmentId: string | null;
+      permissions: Record<string, unknown> | null;
+    }
+  | {
+      kind: "user-input";
+      questions: readonly {
+        id: string;
+        header: string;
+        question: string;
+        isOther: boolean;
+        isSecret: boolean;
+        options: readonly { label: string; description: string }[] | null;
+      }[];
+      autoResolutionMs: number | null;
+    }
+  | {
+      kind: "mcp-elicitation";
+      serverName: string | null;
+      mode: string | null;
+      message: string | null;
+      url: string | null;
+    }
+  | { kind: "unavailable"; reason: string };
 
 export interface OwnedPendingRequestView {
   requestId: string;
@@ -214,6 +286,12 @@ export interface OwnedPendingRequestView {
   turnId: string;
   itemId: string | null;
   observedAt: UnixMilliseconds;
+  status: "pending" | "answering";
+  securityContextComplete: boolean;
+  answerable: boolean;
+  allowedDecisions: readonly OwnedRequestAllowedDecision[];
+  answerabilityReason: string;
+  presentation: OwnedRequestPresentation;
   details: Record<string, unknown>;
 }
 
@@ -235,6 +313,8 @@ export interface CodexDoctorReport {
     version: string | null;
     processId: number | null;
     sampledCwds: readonly string[];
+    /** Every exact requested CWD was returned once and passed exact hook trust. */
+    allScopesTrusted: boolean;
     trustedEvents: readonly string[];
     untrustedEvents: readonly string[];
     warnings: readonly string[];

@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 export const CODEX_HOOK_EVENTS = [
@@ -18,6 +18,18 @@ export const CODEX_HOOK_EVENTS = [
 
 export type CodexHookEventName = (typeof CODEX_HOOK_EVENTS)[number]
 
+export interface ExpectedControlRoomHook {
+  configEventName: CodexHookEventName
+  eventName: string
+  handlerType: 'command'
+  matcher: null
+  command: string
+  timeoutSec: number
+  statusMessage: string | null
+  additionalContextLimit: null
+  currentHash: string
+}
+
 export const CONTROL_ROOM_HOOK_TAG =
   'CODEX_CONTROL_ROOM_MANAGED_HOOK=codex-control-room'
 const CONTROL_ROOM_HOOK_SCHEMA_VERSION = 'CODEX_CONTROL_ROOM_HOOK_SCHEMA=1'
@@ -33,6 +45,11 @@ interface HookGroup {
   [key: string]: unknown
 }
 
+interface ManagedHandlerEntry {
+  handler: HookHandler & { command: string }
+  matcher: unknown
+}
+
 type HookDocument = Record<string, unknown> & {
   hooks?: Record<string, unknown>
 }
@@ -46,14 +63,21 @@ export interface HookInstallOptions extends HookConfigLocation {
   expectedRevision?: string | null
 }
 
+interface HookMutationDependencies {
+  /** Deterministic test seam after the temporary file is durable but before target revalidation. */
+  beforeAtomicReplace?: () => Promise<void>
+}
+
 export interface HookConfigInspection {
   state: 'not-installed' | 'installed' | 'needs-repair' | 'invalid'
   hooksPath: string
   socketPath: string
   missingEvents: CodexHookEventName[]
-  modifiedEvents: CodexHookEventName[]
+  modifiedEvents: string[]
   duplicateEvents: CodexHookEventName[]
   error: string | null
+  foreignTopLevelFields: string[]
+  compatibilityError: string | null
   revision: string | null
   trustGuidance: string
   restartGuidance: string
@@ -70,14 +94,27 @@ export async function inspectControlRoomHooks(
 ): Promise<HookConfigInspection> {
   const loaded = await loadHookDocument(options.hooksPath)
   if (loaded.kind === 'missing') {
-    return inspection(options, 'not-installed', [...CODEX_HOOK_EVENTS], [], [], null, null)
+    return inspection(options, 'not-installed', [...CODEX_HOOK_EVENTS], [], [], null, null, [])
   }
   if (loaded.kind === 'invalid') {
-    return inspection(options, 'invalid', [...CODEX_HOOK_EVENTS], [], [], loaded.error, loaded.revision)
+    return inspection(
+      options,
+      'invalid',
+      [...CODEX_HOOK_EVENTS],
+      [],
+      [],
+      loaded.error,
+      loaded.revision,
+      [],
+    )
   }
 
   const missingEvents: CodexHookEventName[] = []
-  const modifiedEvents: CodexHookEventName[] = []
+  const expectedEventNames = new Set<string>(CODEX_HOOK_EVENTS)
+  const modifiedEvents = Object.entries(loaded.document.hooks ?? {})
+    .filter(([event, value]) => !expectedEventNames.has(event) && countManagedHandlers(value) > 0)
+    .map(([event]) => event)
+    .sort()
   const duplicateEvents: CodexHookEventName[] = []
   for (const event of CODEX_HOOK_EVENTS) {
     const handlers = managedHandlers(loaded.document.hooks?.[event])
@@ -85,7 +122,7 @@ export async function inspectControlRoomHooks(
     else if (handlers.length > 1) duplicateEvents.push(event)
     if (
       handlers.length > 0 &&
-      handlers.some((handler) => handler.command !== managedCommand(event, options.socketPath))
+      handlers.some((entry) => !isExpectedManagedEntry(entry, event, options.socketPath))
     ) {
       modifiedEvents.push(event)
     }
@@ -103,17 +140,22 @@ export async function inspectControlRoomHooks(
     duplicateEvents,
     null,
     loaded.revision,
+    loaded.foreignTopLevelFields,
   )
 }
 
 export function installOrRepairControlRoomHooks(
   options: HookInstallOptions,
+  dependencies: HookMutationDependencies = {},
 ): Promise<HookConfigMutationResult> {
-  return serializeMutation(options.hooksPath, () => installOrRepairUnlocked(options))
+  return serializeMutation(options.hooksPath, () =>
+    installOrRepairUnlocked(options, dependencies),
+  )
 }
 
 async function installOrRepairUnlocked(
   options: HookInstallOptions,
+  dependencies: HookMutationDependencies,
 ): Promise<HookConfigMutationResult> {
   const loaded = await loadHookDocument(options.hooksPath)
   if (loaded.kind === 'invalid') {
@@ -146,6 +188,7 @@ async function installOrRepairUnlocked(
       next,
       loaded.kind === 'missing' ? null : loaded.revision,
       loaded.kind === 'missing' ? 0o600 : loaded.mode,
+      dependencies.beforeAtomicReplace,
     )
   }
   return { ...(await inspectControlRoomHooks(options)), changed }
@@ -187,12 +230,48 @@ async function uninstallUnlocked(
 }
 
 function managedHandler(event: CodexHookEventName, socketPath: string): HookHandler {
+  const expected = expectedControlRoomHook(event, socketPath)
   return {
+    type: expected.handlerType,
+    command: expected.command,
+    timeout: expected.timeoutSec,
+    statusMessage: expected.statusMessage ?? undefined,
+  }
+}
+
+export function expectedControlRoomHook(
+  event: CodexHookEventName,
+  socketPath: string,
+): ExpectedControlRoomHook {
+  const command = managedCommand(event, socketPath)
+  const timeoutSec = event === 'PermissionRequest' ? 125 : 3
+  const statusMessage =
+    event === 'PermissionRequest' ? 'Waiting for Control Room decision' : null
+  const normalizedHandler: Record<string, unknown> = {
     type: 'command',
-    command: managedCommand(event, socketPath),
-    timeout: event === 'PermissionRequest' ? 125 : 3,
-    statusMessage:
-      event === 'PermissionRequest' ? 'Waiting for Control Room decision' : undefined,
+    command,
+    timeout: timeoutSec,
+    async: false,
+    ...(statusMessage === null ? {} : { statusMessage }),
+  }
+  const normalizedIdentity = canonicalJson({
+    event_name: hookEventKeyLabel(event),
+    hooks: [normalizedHandler],
+  })
+  const currentHash = `sha256:${createHash('sha256')
+    .update(JSON.stringify(normalizedIdentity))
+    .digest('hex')}`
+
+  return {
+    configEventName: event,
+    eventName: runtimeHookEventName(event),
+    handlerType: 'command',
+    matcher: null,
+    command,
+    timeoutSec,
+    statusMessage,
+    additionalContextLimit: null,
+    currentHash,
   }
 }
 
@@ -213,12 +292,42 @@ function managedCommand(event: CodexHookEventName, socketPath: string): string {
   ].join(' ')
 }
 
-function managedHandlers(value: unknown): HookHandler[] {
+function managedHandlers(value: unknown): ManagedHandlerEntry[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((candidate) => {
     if (!isRecord(candidate) || !Array.isArray(candidate.hooks)) return []
-    return candidate.hooks.filter(isManagedHandler)
+    return candidate.hooks.filter(isManagedHandler).map((handler) => ({
+      handler,
+      matcher: candidate.matcher,
+    }))
   })
+}
+
+function isExpectedManagedEntry(
+  entry: ManagedHandlerEntry,
+  event: CodexHookEventName,
+  socketPath: string,
+): boolean {
+  const expected = expectedControlRoomHook(event, socketPath)
+  const handler = entry.handler
+  const expectedKeys = [
+    'command',
+    ...(expected.statusMessage === null ? [] : ['statusMessage']),
+    'timeout',
+    'type',
+  ].sort()
+  const actualKeys = Object.keys(handler).sort()
+  return (
+    actualKeys.length === expectedKeys.length &&
+    actualKeys.every((key, index) => key === expectedKeys[index]) &&
+    (entry.matcher === undefined || entry.matcher === null) &&
+    handler.type === expected.handlerType &&
+    handler.command === expected.command &&
+    handler.timeout === expected.timeoutSec &&
+    (expected.statusMessage === null
+      ? handler.statusMessage === undefined || handler.statusMessage === null
+      : handler.statusMessage === expected.statusMessage)
+  )
 }
 
 function countManagedHandlers(value: unknown): number {
@@ -246,11 +355,16 @@ function inspection(
   options: HookInstallOptions,
   state: HookConfigInspection['state'],
   missingEvents: CodexHookEventName[],
-  modifiedEvents: CodexHookEventName[],
+  modifiedEvents: string[],
   duplicateEvents: CodexHookEventName[],
   error: string | null,
   revision: string | null,
+  foreignTopLevelFields: string[],
 ): HookConfigInspection {
+  const compatibilityError =
+    foreignTopLevelFields.length > 0
+      ? `Unsupported top-level fields: ${foreignTopLevelFields.join(', ')}`
+      : null
   return {
     state,
     hooksPath: options.hooksPath,
@@ -259,6 +373,8 @@ function inspection(
     modifiedEvents,
     duplicateEvents,
     error,
+    foreignTopLevelFields,
+    compatibilityError,
     revision,
     trustGuidance:
       'Review and trust the exact Control Room command in Codex /hooks. Control Room never bypasses hook trust.',
@@ -270,7 +386,14 @@ function inspection(
 type LoadedDocument =
   | { kind: 'missing' }
   | { kind: 'invalid'; error: string; revision: string | null }
-  | { kind: 'valid'; document: HookDocument; source: string; revision: string; mode: number }
+  | {
+      kind: 'valid'
+      document: HookDocument
+      source: string
+      revision: string
+      mode: number
+      foreignTopLevelFields: string[]
+    }
 
 async function loadHookDocument(path: string): Promise<LoadedDocument> {
   let mode = 0o600
@@ -302,13 +425,6 @@ async function loadHookDocument(path: string): Promise<LoadedDocument> {
     const unknownKeys = Object.keys(parsed).filter(
       (key) => key !== 'description' && key !== 'hooks',
     )
-    if (unknownKeys.length > 0) {
-      return {
-        kind: 'invalid',
-        error: `Unsupported top-level fields: ${unknownKeys.join(', ')}`,
-        revision,
-      }
-    }
     if (parsed.hooks !== undefined && !isRecord(parsed.hooks)) {
       return { kind: 'invalid', error: 'The hooks field must be an object.', revision }
     }
@@ -328,7 +444,14 @@ async function loadHookDocument(path: string): Promise<LoadedDocument> {
         }
       }
     }
-    return { kind: 'valid', document: parsed, source, revision, mode }
+    return {
+      kind: 'valid',
+      document: parsed,
+      source,
+      revision,
+      mode,
+      foreignTopLevelFields: unknownKeys.sort(),
+    }
   } catch (error) {
     return {
       kind: 'invalid',
@@ -343,21 +466,53 @@ async function writeHookDocumentAtomically(
   source: string,
   expectedRevision: string | null,
   mode: number,
+  beforeAtomicReplace?: () => Promise<void>,
 ): Promise<void> {
-  const current = await loadHookDocument(path)
-  if (current.kind === 'invalid') {
-    throw new Error(`Codex hooks changed to an invalid file: ${current.error}`)
-  }
-  const currentRevision = current.kind === 'missing' ? null : current.revision
-  if (currentRevision !== expectedRevision) {
-    throw new Error('Codex hooks changed since inspection. Refresh Doctor before retrying.')
-  }
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  const temporaryPath = `${path}.control-room-${process.pid}.tmp`
+  const temporaryPath = `${path}.control-room-${process.pid}-${randomUUID()}.tmp`
   const safeMode = (mode & 0o666) || 0o600
-  await writeFile(temporaryPath, source, { encoding: 'utf8', mode: safeMode })
-  await chmod(temporaryPath, safeMode)
-  await rename(temporaryPath, path)
+  let handle: Awaited<ReturnType<typeof open>> | null = null
+  let temporaryExists = false
+  try {
+    handle = await open(temporaryPath, 'wx', safeMode)
+    temporaryExists = true
+    await handle.writeFile(source, { encoding: 'utf8' })
+    await handle.chmod(safeMode)
+    await handle.sync()
+    await handle.close()
+    handle = null
+
+    await beforeAtomicReplace?.()
+    const current = await loadHookDocument(path)
+    if (current.kind === 'invalid') {
+      throw new Error(`Codex hooks changed to an invalid file: ${current.error}`)
+    }
+    const currentRevision = current.kind === 'missing' ? null : current.revision
+    if (currentRevision !== expectedRevision) {
+      throw new Error('Codex hooks changed since inspection. Refresh Doctor before retrying.')
+    }
+    await rename(temporaryPath, path)
+    temporaryExists = false
+  } catch (error) {
+    try {
+      await handle?.close()
+    } catch {
+      // Preserve the mutation failure; the exclusive temporary path is still cleaned below.
+    }
+    if (temporaryExists) {
+      try {
+        await unlink(temporaryPath)
+      } catch (cleanupError) {
+        if (!(isNodeError(cleanupError) && cleanupError.code === 'ENOENT')) {
+          throw new AggregateError(
+            [error, cleanupError],
+            'Codex hooks mutation failed and its temporary file could not be cleaned.',
+          )
+        }
+      }
+    }
+    throw error
+  }
 }
 
 function assertExpectedRevision(
@@ -371,6 +526,24 @@ function assertExpectedRevision(
 
 function revisionOf(source: string): string {
   return createHash('sha256').update(source).digest('hex')
+}
+
+function hookEventKeyLabel(event: CodexHookEventName): string {
+  return event.replaceAll(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()
+}
+
+function runtimeHookEventName(event: CodexHookEventName): string {
+  return `${event[0].toLowerCase()}${event.slice(1)}`
+}
+
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson)
+  if (!isRecord(value)) return value
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, canonicalJson(value[key])]),
+  )
 }
 
 async function serializeMutation<T>(path: string, mutation: () => Promise<T>): Promise<T> {

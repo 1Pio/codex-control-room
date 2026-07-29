@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 
 import {
   DEFAULT_APP_PREFERENCES,
+  clampSpatialPanelPlacement,
   type AppPreferences,
   type PreferencesPatch,
 } from "../shared";
@@ -48,6 +49,14 @@ export class PreferencesStore {
           patch.selectedThreadId === undefined
             ? previous.layout.selectedThreadId
             : patch.selectedThreadId,
+        panelPlacements: patch.panelPlacement
+          ? {
+              ...previous.layout.panelPlacements,
+              [patch.panelPlacement.focus]: clampSpatialPanelPlacement(
+                patch.panelPlacement.placement,
+              ),
+            }
+          : previous.layout.panelPlacements,
       },
     });
     await mkdir(dirname(this.path), { recursive: true });
@@ -62,21 +71,34 @@ export class PreferencesStore {
   }
 }
 
-function normalizePreferences(value: unknown): AppPreferences {
+export function normalizePreferences(value: unknown): AppPreferences {
   const defaults = structuredClone(DEFAULT_APP_PREFERENCES);
-  if (!isRecord(value) || value.version !== 1) return defaults;
+  if (!isRecord(value) || (value.version !== 1 && value.version !== 2)) return defaults;
   const rendering = isRecord(value.rendering) ? value.rendering : {};
   const time = isRecord(value.time) ? value.time : {};
   const layout = isRecord(value.layout) ? value.layout : {};
+  const placements = isRecord(layout.panelPlacements)
+    ? layout.panelPlacements
+    : {};
   return {
     ...defaults,
     layout: {
       ...defaults.layout,
+      projectOrder: stringArray(layout.projectOrder),
+      threadOrderByProjectId: stringArrayRecord(layout.threadOrderByProjectId),
       selectedThreadId:
         typeof layout.selectedThreadId === "string" ||
         layout.selectedThreadId === null
           ? layout.selectedThreadId
           : null,
+      panelPlacements: Object.fromEntries(
+        (["overview", "project", "voice"] as const).map((focus) => [
+          focus,
+          clampSpatialPanelPlacement(
+            isRecord(placements[focus]) ? placements[focus] : undefined,
+          ),
+        ]),
+      ) as AppPreferences["layout"]["panelPlacements"],
     },
     rendering: {
       quality: isOneOf(rendering.quality, ["auto", "baseline", "remote"])
@@ -114,6 +136,22 @@ function normalizePreferences(value: unknown): AppPreferences {
         ? value.voiceRolloutFollowerEnabled
         : defaults.voiceRolloutFollowerEnabled,
   };
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string").slice(0, 5_000)
+    : [];
+}
+
+function stringArrayRecord(value: unknown): Record<string, string[]> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key.length > 0 && key.length <= 4_096)
+      .slice(0, 1_000)
+      .map(([key, items]) => [key, stringArray(items)]),
+  );
 }
 
 function accessibilityValue(

@@ -204,6 +204,7 @@ export const CODEX_EVENT_METHODS = [
   'item/started',
   'item/completed',
   'item/agentMessage/delta',
+  'serverRequest/resolved',
 ] as const
 
 export type CodexEventMethod = (typeof CODEX_EVENT_METHODS)[number]
@@ -231,6 +232,18 @@ export interface CodexAdapterCapabilities {
     readonly enabled: false
     readonly reason: string
   }
+  readonly gatedOwnedControl: {
+    readonly enabled: true
+    readonly reason: string
+  }
+  readonly ownedSteer: {
+    readonly enabled: true
+    readonly reason: string
+  }
+  readonly ownedRequestAnswers: {
+    readonly enabled: true
+    readonly reason: string
+  }
 }
 
 export const CODEX_ADAPTER_CAPABILITIES: CodexAdapterCapabilities = Object.freeze({
@@ -250,7 +263,21 @@ export const CODEX_ADAPTER_CAPABILITIES: CodexAdapterCapabilities = Object.freez
   }),
   steer: Object.freeze({
     enabled: false,
-    reason: 'Disabled without an exact adapter-owned active turn ID.',
+    reason: 'Ambient Desktop-owned turns are never steered by Control Room.',
+  }),
+  gatedOwnedControl: Object.freeze({
+    enabled: true,
+    reason:
+      'A cold turn can start only after trusted ordered shutdown evidence, Desktop absence, and exact idle resume.',
+  }),
+  ownedSteer: Object.freeze({
+    enabled: true,
+    reason: 'Steering is limited to the exact active turn started by this adapter connection.',
+  }),
+  ownedRequestAnswers: Object.freeze({
+    enabled: true,
+    reason:
+      'Answers are limited to exact adapter-owned requests and request-specific safe decisions.',
   }),
 })
 

@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   BrowserWindow,
+  dialog,
   Menu,
   app,
   ipcMain,
@@ -25,6 +26,7 @@ import {
   type HookSessionView,
   type MutationResponse,
   type OwnedPendingRequestView,
+  type OwnedRequestPresentation,
   type OwnedRequestAnswer as SharedOwnedRequestAnswer,
   type OwnedTurnView,
   type PreferencesPatch,
@@ -46,8 +48,13 @@ import {
   CodexDoctor,
   HookLifecycleStore,
   HookRelay,
+  OwnedDesktopGuard,
+  RecentCwdSampler,
+  boundDiscoveryPage,
   installOrRepairControlRoomHooks,
+  hookActionTargetsThread,
   observeChatGptDesktopProcess,
+  ownedStateBlocksQuit,
   uninstallControlRoomHooks,
 } from "./integrations";
 import { PreferencesStore } from "./preferences-store";
@@ -74,13 +81,17 @@ const adapter = new CodexAdapter({
   idleTimeoutMs: 3_000,
   requestTimeoutMs: 30_000,
   maxLineBytes: 32 * 1024 * 1024,
+  assertDesktopAbsentBeforeTurnStart: async () => {
+    const desktop = await observeChatGptDesktopProcess();
+    return !desktop.running;
+  },
 });
 let mainWindow: BrowserWindow | null = null;
 let preferencesStore: PreferencesStore;
 let voiceFollower: VoiceRolloutFollower | null = null;
 let unsubscribeVoice: (() => void) | null = null;
 const hookStore = new HookLifecycleStore();
-const sampledCwds = new Set<string>();
+const sampledCwds = new RecentCwdSampler();
 let hookRelay: HookRelay | null = null;
 let codexDoctor: CodexDoctor | null = null;
 let hooksPath: string | null = null;
@@ -89,6 +100,8 @@ let lastDoctorReport: CodexDoctorReport | null = null;
 let unsubscribeHookRelay: (() => void) | null = null;
 let unsubscribeOwnedState: (() => void) | null = null;
 let unsubscribeOwnedRequests: (() => void) | null = null;
+let ownedDesktopGuard: OwnedDesktopGuard | null = null;
+let quitNoticeOpen = false;
 let discoveryHealth: CodexDoctorReport["discovery"] = {
   observedAt: null,
   loadedThreads: 0,
@@ -110,8 +123,8 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1500,
     height: 940,
-    minWidth: 1024,
-    minHeight: 680,
+    minWidth: 750,
+    minHeight: 470,
     show: false,
     title: "Codex Control Room",
     titleBarStyle: "hiddenInset",
@@ -128,8 +141,23 @@ function createWindow(): void {
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  mainWindow.webContents.on("did-start-loading", () => {
+    hookRelay?.setDecisionSurfaceAvailable(false);
+  });
+  mainWindow.webContents.on("did-finish-load", () => {
+    if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+      hookRelay?.setDecisionSurfaceAvailable(true);
+    }
+  });
+  mainWindow.webContents.on("render-process-gone", () => {
+    hookRelay?.setDecisionSurfaceAvailable(false);
+  });
+  mainWindow.webContents.on("destroyed", () => {
+    hookRelay?.setDecisionSurfaceAvailable(false);
+  });
   mainWindow.once("ready-to-show", () => mainWindow?.show());
   mainWindow.on("closed", () => {
+    hookRelay?.setDecisionSurfaceAvailable(false);
     mainWindow = null;
   });
 
@@ -181,6 +209,7 @@ function registerIpc(): void {
     try {
       const data: CodexThread[] = [];
       let cursor: string | null = null;
+      let truncated = false;
       for (let page = 0; page < THREAD_DISCOVERY_CEILING / 100; page += 1) {
         const result = await adapter.listThreads({
           cursor,
@@ -190,10 +219,18 @@ function registerIpc(): void {
           useStateDbOnly: false,
           sourceKinds: [...THREAD_SOURCE_KINDS],
         });
-        data.push(...result.data);
-        cursor = result.nextCursor;
-        if (!cursor) break;
+        const boundedPage = boundDiscoveryPage(
+          result.data,
+          data.length,
+          THREAD_DISCOVERY_CEILING,
+          result.nextCursor,
+        );
+        data.push(...boundedPage.accepted);
+        cursor = boundedPage.nextCursor;
+        truncated ||= boundedPage.truncated;
+        if (!boundedPage.shouldContinue) break;
       }
+      if (cursor !== null) truncated = true;
       const runtime = adapter.getRuntimeInfo();
       const desktopProcess = await desktopProcessPromise;
       discoveryHealth = {
@@ -201,10 +238,10 @@ function registerIpc(): void {
         loadedThreads: data.length,
         ceiling: THREAD_DISCOVERY_CEILING,
         nextCursor: cursor,
-        truncated: cursor !== null,
+        truncated,
         sourceKinds: THREAD_SOURCE_KINDS,
       };
-      for (const thread of data) rememberCwd(thread.cwd);
+      sampledCwds.replaceFromRecencyOrder(data.map((thread) => thread.cwd));
       if (runtime) await ensureVoiceFollower(runtime.codexHome);
       return {
         threadList: { data: data.map((thread) => sanitizeThread(thread)), nextCursor: cursor },
@@ -223,7 +260,7 @@ function registerIpc(): void {
           : null,
         scope: {
           loadedThreads: data.length,
-          truncated: cursor !== null,
+          truncated,
           ceiling: THREAD_DISCOVERY_CEILING,
           sourceKinds: THREAD_SOURCE_KINDS,
         },
@@ -264,6 +301,7 @@ function registerIpc(): void {
       if (!validThreadId(threadId)) return { ok: false, error: "Invalid task ID." };
       try {
         const result = await adapter.readThread(threadId, true);
+        sampledCwds.prioritize(result.thread.cwd);
         return { ok: true, data: { thread: sanitizeThread(result.thread, true) } };
       } catch (error) {
         return { ok: false, error: safeError(error) };
@@ -326,12 +364,14 @@ function registerIpc(): void {
       try {
         const doctor = await ensureDoctor();
         if (!hooksPath || !relaySocketPath) throw new Error("Codex runtime is unavailable.");
+        hookStore.setTrustedConfigRevision(null);
         const mutation = await installOrRepairControlRoomHooks({
           hooksPath,
           socketPath: relaySocketPath,
           expectedRevision,
         });
-        lastDoctorReport = await doctor.inspect([...sampledCwds]);
+        lastDoctorReport = await doctor.inspect(sampledCwds.list());
+        applyDoctorTrust(lastDoctorReport);
         return { ok: true, changed: mutation.changed, doctor: lastDoctorReport };
       } catch (error) {
         return { ok: false, error: safeError(error) };
@@ -349,8 +389,10 @@ function registerIpc(): void {
       try {
         const doctor = await ensureDoctor();
         if (!hooksPath) throw new Error("Codex runtime is unavailable.");
+        hookStore.setTrustedConfigRevision(null);
         const mutation = await uninstallControlRoomHooks({ hooksPath, expectedRevision });
-        lastDoctorReport = await doctor.inspect([...sampledCwds]);
+        lastDoctorReport = await doctor.inspect(sampledCwds.list());
+        applyDoctorTrust(lastDoctorReport);
         return { ok: true, changed: mutation.changed, doctor: lastDoctorReport };
       } catch (error) {
         return { ok: false, error: safeError(error) };
@@ -415,9 +457,10 @@ function registerIpc(): void {
             error: "This branch cannot be attributed to one exact hook session.",
           };
         }
-        rememberCwd(thread.cwd);
+        sampledCwds.prioritize(thread.cwd);
         const doctor = await ensureDoctor();
         lastDoctorReport = await doctor.inspect([thread.cwd]);
+        applyDoctorTrust(lastDoctorReport);
         if (lastDoctorReport.overall !== "ready") {
           return {
             ok: false,
@@ -426,15 +469,23 @@ function registerIpc(): void {
           };
         }
         const evidence = hookStore.get(thread.sessionId);
+        const trustedRevision = lastDoctorReport.localConfig.revision;
         if (
-          evidence?.lifecycle !== "idle" ||
-          evidence.lastEvent !== "Stop" ||
-          !evidence.stopEvidence?.fresh
+          evidence?.lifecycle !== "ended" ||
+          evidence.lastEvent !== "SessionEnd" ||
+          !evidence.stopEvidence?.fresh ||
+          evidence.stopEvidence.agentId !== null ||
+          !evidence.shutdownEvidence ||
+          evidence.shutdownEvidence.stopAgentId !== null ||
+          evidence.shutdownEvidence.stopTurnId !== evidence.stopEvidence.turnId ||
+          evidence.shutdownEvidence.configRevision !== trustedRevision ||
+          evidence.provenance.configRevision !== trustedRevision ||
+          !evidence.provenance.controlEligible
         ) {
           return {
             ok: false,
             code: "stopEvidenceRequired",
-            error: "A fresh Stop observation is required before takeover.",
+            error: "Fresh trusted root Stop then SessionEnd evidence is required before takeover.",
           };
         }
         const finalDesktopCheck = await observeChatGptDesktopProcess();
@@ -501,8 +552,25 @@ function registerIpc(): void {
         return { ok: false, error: "Invalid owned request answer." };
       }
       return adapter.answerOwnedRequest(requestId, threadId, turnId, answer)
-        ? { ok: true }
+        ? { ok: true, status: "submitted" as const }
         : { ok: false, error: "This owned request is stale or mismatched." };
+    },
+  );
+
+  ipcMain.handle(
+    CONTROL_ROOM_CHANNELS.releaseLostOwnedTurn,
+    async (event, threadId: unknown, turnId: unknown) => {
+      assertTrustedSender(event);
+      if (!validThreadId(threadId) || !validThreadId(turnId)) {
+        return { ok: false, error: "Invalid lost ownership identity." };
+      }
+      const desktop = await observeDesktopProcessSafely();
+      if (desktop.state !== "observed" || desktop.running) {
+        return { ok: false, error: "Quit ChatGPT Desktop before releasing lost ownership." };
+      }
+      return adapter.releaseLostOwnedTurn(threadId, turnId)
+        ? { ok: true }
+        : { ok: false, error: "The exact lost turn is still active or no longer releasable." };
     },
   );
 }
@@ -524,14 +592,14 @@ async function ensureVoiceFollower(codexHome: string): Promise<void> {
 async function ensureDoctor(): Promise<CodexDoctor> {
   if (!hookRelay || !relaySocketPath) throw new Error("The hook relay is unavailable.");
   let runtime = adapter.getRuntimeInfo();
-  if (!runtime || sampledCwds.size === 0) {
+  if (!runtime || sampledCwds.list().length === 0) {
     const discovered = await adapter.listThreads({
       limit: 32,
       sortKey: "recency_at",
       sortDirection: "desc",
       sourceKinds: [...THREAD_SOURCE_KINDS],
     });
-    for (const thread of discovered.data) rememberCwd(thread.cwd);
+    sampledCwds.replaceFromRecencyOrder(discovered.data.map((thread) => thread.cwd));
     runtime = adapter.getRuntimeInfo();
   }
   if (!runtime) throw new Error("Codex runtime is unavailable.");
@@ -551,8 +619,15 @@ async function ensureDoctor(): Promise<CodexDoctor> {
 
 async function runDoctor(): Promise<CodexDoctorReport> {
   const doctor = await ensureDoctor();
-  lastDoctorReport = await doctor.inspect([...sampledCwds]);
+  lastDoctorReport = await doctor.inspect(sampledCwds.list());
+  applyDoctorTrust(lastDoctorReport);
   return lastDoctorReport;
+}
+
+function applyDoctorTrust(report: CodexDoctorReport): void {
+  hookStore.setTrustedConfigRevision(
+    report.overall === "ready" ? report.localConfig.revision : null,
+  );
 }
 
 function currentHookSnapshot(): HookRelaySnapshot {
@@ -581,18 +656,33 @@ function capabilityMatrix(
       desktopProcess.state === "observed" &&
       desktopProcess.running === false &&
       now - desktopProcess.observedAt < 5_000;
-    const hasStop =
-      hook?.lifecycle === "idle" &&
-      hook.lastEvent === "Stop" &&
-      hook.stopEvidence?.fresh === true;
+    const hasOrderedShutdown =
+      hook?.lifecycle === "ended" &&
+      hook.lastEvent === "SessionEnd" &&
+      hook.stopEvidence?.fresh === true &&
+      hook.stopEvidence.agentId === null &&
+      hook.shutdownEvidence?.stopAgentId === null &&
+      hook.shutdownEvidence?.stopTurnId === hook.stopEvidence.turnId &&
+      hook.shutdownEvidence?.configRevision === lastDoctorReport?.localConfig.revision &&
+      hook.provenance.configRevision === lastDoctorReport?.localConfig.revision &&
+      hook.provenance.controlEligible;
     const ownedExact =
       owned?.state === "active" &&
       owned.threadId === thread.id;
     const pendingPermission = hook?.pendingActions.some(
-      (action) => action.expiresAt > now,
+      (action) =>
+        action.expiresAt > now &&
+        hookActionTargetsThread(hook.sessionId, action.agentId, {
+          id: thread.id,
+          sessionId: thread.sessionId,
+        }),
     ) ?? false;
     const followUpEnabled =
-      doctorReady && exactRootSession && hasStop && thread.status.type !== "active" && !owned;
+      doctorReady &&
+      exactRootSession &&
+      hasOrderedShutdown &&
+      thread.status.type !== "active" &&
+      !owned;
     result[thread.id] = {
       observe: { enabled: true, reason: "Persisted Codex task and local evidence are viewable." },
       readTranscript: { enabled: true, reason: "Transcript reads use short-lived app-server access." },
@@ -600,8 +690,8 @@ function capabilityMatrix(
       followUpHere: {
         enabled: followUpEnabled,
         reason: followUpEnabled
-          ? "Fresh trusted Stop evidence exists and ChatGPT Desktop was observed closed."
-          : "Requires Doctor-ready hooks, an unambiguous root session, fresh Stop evidence, explicit takeover, and ChatGPT Desktop closed.",
+          ? "Fresh trusted root Stop then SessionEnd evidence exists and ChatGPT Desktop was observed closed."
+          : "Requires Doctor-ready hooks, an unambiguous root session, ordered shutdown evidence, explicit takeover, and ChatGPT Desktop closed.",
       },
       steerOwnedTurn: {
         enabled: ownedExact,
@@ -635,10 +725,12 @@ function mapOwnedTurn(state: ReturnType<CodexAdapter["getOwnedTurn"]>): OwnedTur
         turnId: state.turnId,
         startedAt: state.startedAt,
         reason: state.reason,
+        transportActive: state.transportActive,
       };
 }
 
 function mapOwnedRequest(request: OwnedServerRequest): OwnedPendingRequestView {
+  const details = ownedRequestDetails(request);
   return {
     requestId: request.requestId,
     kind: request.kind,
@@ -646,7 +738,13 @@ function mapOwnedRequest(request: OwnedServerRequest): OwnedPendingRequestView {
     turnId: request.turnId,
     itemId: request.itemId,
     observedAt: request.observedAt,
-    details: ownedRequestDetails(request),
+    status: request.status,
+    securityContextComplete: request.securityContextComplete,
+    answerable: request.status === "pending" && request.allowedDecisions.length > 0,
+    allowedDecisions: request.allowedDecisions,
+    answerabilityReason: request.answerabilityReason,
+    presentation: ownedRequestPresentation(request, details),
+    details,
   };
 }
 
@@ -660,11 +758,17 @@ function ownedRequestDetails(request: OwnedServerRequest): Record<string, unknow
         "reason",
         "availableDecisions",
         "additionalPermissions",
+        "networkApprovalContext",
+        "commandActions",
+        "environmentId",
+        "approvalId",
+        "proposedExecpolicyAmendment",
+        "proposedNetworkPolicyAmendments",
       ]);
     case "fileChangeApproval":
       return pickBounded(params, ["reason", "grantRoot"]);
     case "permissionsApproval":
-      return pickBounded(params, ["cwd", "reason", "permissions"]);
+      return pickBounded(params, ["cwd", "reason", "environmentId", "permissions"]);
     case "userInput":
       return pickBounded(params, ["questions", "autoResolutionMs"]);
     case "mcpElicitation":
@@ -678,6 +782,138 @@ function ownedRequestDetails(request: OwnedServerRequest): Record<string, unknow
   }
 }
 
+function ownedRequestPresentation(
+  request: OwnedServerRequest,
+  details: Record<string, unknown>,
+): OwnedRequestPresentation {
+  if (typeof details.unavailable === "string") {
+    return { kind: "unavailable", reason: details.unavailable };
+  }
+  switch (request.kind) {
+    case "commandApproval":
+      return {
+        kind: "command",
+        command: displayString(details.command),
+        cwd: displayString(details.cwd),
+        reason: displayString(details.reason),
+        environmentId: displayString(details.environmentId),
+        approvalId: displayString(details.approvalId),
+        networkApprovalContext: displayRecord(details.networkApprovalContext),
+        commandActions: displayRecordArray(details.commandActions),
+        additionalPermissions: displayRecord(details.additionalPermissions),
+        proposedExecpolicyAmendment: displayRecord(details.proposedExecpolicyAmendment),
+        proposedNetworkPolicyAmendments: displayRecordArray(
+          details.proposedNetworkPolicyAmendments,
+        ),
+      };
+    case "fileChangeApproval":
+      return {
+        kind: "file-change",
+        reason: displayString(details.reason),
+        grantRoot: displayString(details.grantRoot),
+      };
+    case "permissionsApproval":
+      return {
+        kind: "permissions",
+        cwd: displayString(details.cwd),
+        reason: displayString(details.reason),
+        environmentId: displayString(details.environmentId),
+        permissions: displayRecord(details.permissions),
+      };
+    case "userInput": {
+      const questions = displayQuestions(details.questions);
+      if (!questions) {
+        return { kind: "unavailable", reason: "Exact question details are unavailable." };
+      }
+      return {
+        kind: "user-input",
+        questions,
+        autoResolutionMs:
+          typeof details.autoResolutionMs === "number" &&
+          Number.isFinite(details.autoResolutionMs)
+            ? details.autoResolutionMs
+            : null,
+      };
+    }
+    case "mcpElicitation":
+      return {
+        kind: "mcp-elicitation",
+        serverName: displayString(details.serverName),
+        mode: displayString(details.mode),
+        message: displayString(details.message),
+        url: displayString(details.url),
+      };
+  }
+}
+
+function displayString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function displayRecord(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? { ...value } : null;
+}
+
+function displayRecordArray(value: unknown): Record<string, unknown>[] | null {
+  return Array.isArray(value) && value.every(isRecord)
+    ? value.map((entry) => ({ ...entry }))
+    : null;
+}
+
+function displayQuestions(
+  value: unknown,
+): Extract<OwnedRequestPresentation, { kind: "user-input" }>["questions"] | null {
+  if (!Array.isArray(value)) return null;
+  const result: Array<{
+    id: string;
+    header: string;
+    question: string;
+    isOther: boolean;
+    isSecret: boolean;
+    options: { label: string; description: string }[] | null;
+  }> = [];
+  for (const question of value) {
+    if (
+      !isRecord(question) ||
+      typeof question.id !== "string" ||
+      typeof question.header !== "string" ||
+      typeof question.question !== "string" ||
+      typeof question.isOther !== "boolean" ||
+      typeof question.isSecret !== "boolean"
+    ) {
+      return null;
+    }
+    const options = question.options;
+    if (
+      options !== null &&
+      (!Array.isArray(options) ||
+        !options.every(
+          (option) =>
+            isRecord(option) &&
+            typeof option.label === "string" &&
+            typeof option.description === "string",
+        ))
+    ) {
+      return null;
+    }
+    result.push({
+      id: question.id,
+      header: question.header,
+      question: question.question,
+      isOther: question.isOther,
+      isSecret: question.isSecret,
+      options:
+        options === null
+          ? null
+          : options.map((option) => ({
+              label: String((option as Record<string, unknown>).label),
+              description: String((option as Record<string, unknown>).description),
+            })),
+    });
+  }
+  return result;
+}
+
 function pickBounded(
   source: Record<string, unknown>,
   keys: readonly string[],
@@ -688,17 +924,6 @@ function pickBounded(
   const encoded = JSON.stringify(picked);
   if (encoded.length <= 64 * 1024) return picked;
   return { unavailable: "Request details exceed the safe display limit." };
-}
-
-function rememberCwd(cwd: string): void {
-  if (!cwd || cwd.length > 4_096) return;
-  sampledCwds.delete(cwd);
-  sampledCwds.add(cwd);
-  while (sampledCwds.size > 32) {
-    const oldest = sampledCwds.values().next().value as string | undefined;
-    if (!oldest) break;
-    sampledCwds.delete(oldest);
-  }
 }
 
 async function observeDesktopProcessSafely() {
@@ -934,7 +1159,12 @@ app.whenReady().then(async () => {
   unsubscribeHookRelay = hookRelay.subscribe(() => {
     broadcast(CONTROL_ROOM_CHANNELS.hookSnapshotChanged, currentHookSnapshot());
   });
-  unsubscribeOwnedState = adapter.subscribeOwnedState(() => {
+  ownedDesktopGuard = new OwnedDesktopGuard({
+    revokeOwnedTurn: (threadId, turnId, reason, connectionGeneration) =>
+      adapter.revokeOwnedTurn(threadId, turnId, reason, connectionGeneration),
+  });
+  unsubscribeOwnedState = adapter.subscribeOwnedState((state) => {
+    ownedDesktopGuard?.setOwnedState(state);
     broadcast(CONTROL_ROOM_CHANNELS.hookSnapshotChanged, currentHookSnapshot());
   });
   unsubscribeOwnedRequests = adapter.subscribeOwnedRequests(() => {
@@ -958,8 +1188,43 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (
+    ownedStateBlocksQuit(
+      adapter.getOwnedTurn(),
+      adapter.hasOwnedTransportObligation(),
+    )
+  ) {
+    event.preventDefault();
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    if (!quitNoticeOpen) {
+      quitNoticeOpen = true;
+      const options = {
+        type: "warning" as const,
+        title: "Control Room is still carrying a Codex transport",
+        message: "Wait for the owned turn to start or finish before quitting.",
+        detail:
+          "Quitting now would terminate the only app-server transport carrying this turn and its pending requests.",
+        buttons: ["Keep Control Room Open"],
+        defaultId: 0,
+      };
+      const notice = mainWindow
+        ? dialog.showMessageBox(mainWindow, options)
+        : dialog.showMessageBox(options);
+      void notice.finally(() => {
+        quitNoticeOpen = false;
+      });
+    }
+    return;
+  }
   disposeVoiceFollower();
+  hookRelay?.setDecisionSurfaceAvailable(false);
+  ownedDesktopGuard?.dispose();
+  ownedDesktopGuard = null;
   unsubscribeHookRelay?.();
   unsubscribeHookRelay = null;
   unsubscribeOwnedState?.();

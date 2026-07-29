@@ -13,6 +13,8 @@ export interface HookProvenance {
   observedAt: number
   freshUntil: number
   fresh: boolean
+  configRevision: string | null
+  controlEligible: boolean
 }
 
 export interface PendingPermissionAction {
@@ -20,9 +22,13 @@ export interface PendingPermissionAction {
   kind: 'permission'
   sessionId: string
   turnId: string | null
+  agentId: string | null
   toolName: string
+  cwd: string | null
   inputSummary: string
   inputComplete: boolean
+  allowEligible: boolean
+  configRevision: string | null
   observedAt: number
   expiresAt: number
 }
@@ -30,6 +36,7 @@ export interface PendingPermissionAction {
 export interface HookStopEvidence {
   event: 'Stop'
   turnId: string | null
+  agentId: null
   observedAt: number
   expiresAt: number
   fresh: boolean
@@ -67,6 +74,13 @@ export interface HookSessionSnapshot {
   recentEvents: HookTimelineEvent[]
   subagents: HookSubagentSnapshot[]
   stopEvidence: HookStopEvidence | null
+  shutdownEvidence: {
+    stopTurnId: string | null
+    stopAgentId: null
+    stopObservedAt: number
+    sessionEndObservedAt: number
+    configRevision: string
+  } | null
   provenance: HookProvenance
 }
 
@@ -88,6 +102,8 @@ interface StoredSession {
   seen: string[]
   recentEvents: HookTimelineEvent[]
   subagents: HookSubagentSnapshot[]
+  configRevision: string | null
+  sessionEndObservedAt: number | null
 }
 
 export interface HookLifecycleStoreOptions {
@@ -101,6 +117,17 @@ export interface HookLifecycleStoreOptions {
 }
 
 const EVENT_NAMES = new Set<string>(CODEX_HOOK_EVENTS)
+const TURN_SCOPED_EVENT_NAMES = new Set<CodexHookEventName>([
+  'PreToolUse',
+  'PermissionRequest',
+  'PostToolUse',
+  'PreCompact',
+  'PostCompact',
+  'UserPromptSubmit',
+  'SubagentStart',
+  'SubagentStop',
+  'Stop',
+])
 
 /**
  * Bounded, process-local hook evidence. It is deliberately not a database and
@@ -115,6 +142,8 @@ export class HookLifecycleStore {
   private readonly maxRecentEventsPerSession: number
   private readonly maxSubagentsPerSession: number
   private readonly sessions = new Map<string, StoredSession>()
+  private readonly pendingEvictionListeners = new Set<(actionIds: readonly string[]) => void>()
+  private trustedConfigRevision: string | null = null
 
   constructor(options: HookLifecycleStoreOptions = {}) {
     this.freshnessMs = positiveInteger(options.freshnessMs, 30_000, 'freshnessMs')
@@ -146,6 +175,27 @@ export class HookLifecycleStore {
     )
   }
 
+  setTrustedConfigRevision(revision: string | null): void {
+    if (revision === this.trustedConfigRevision) return
+    const pending = [...this.sessions.values()].flatMap((session) =>
+      session.pendingActions.map((action) => action.id),
+    )
+    this.sessions.clear()
+    this.trustedConfigRevision = revision
+    this.emitPendingEvictions(pending)
+  }
+
+  getTrustedConfigRevision(): string | null {
+    return this.trustedConfigRevision
+  }
+
+  subscribePendingEvictions(
+    listener: (actionIds: readonly string[]) => void,
+  ): () => void {
+    this.pendingEvictionListeners.add(listener)
+    return () => this.pendingEvictionListeners.delete(listener)
+  }
+
   ingest(payload: unknown, observedAt = Date.now(), occurrenceId?: string): HookIngestResult {
     if (!isRecord(payload)) return { kind: 'invalid', reason: 'Hook payload must be an object.' }
     const sessionId = stringField(payload, 'session_id', 200)
@@ -159,11 +209,29 @@ export class HookLifecycleStore {
     }
 
     const eventName = event as CodexHookEventName
+    const hasAgentId = Object.prototype.hasOwnProperty.call(payload, 'agent_id')
+    const agentId = stringField(payload, 'agent_id', 200)
+    if (hasAgentId && !agentId) {
+      return { kind: 'invalid', reason: 'Hook payload has an invalid agent_id.' }
+    }
+    const turnId = stringField(payload, 'turn_id', 200)
+    if (TURN_SCOPED_EVENT_NAMES.has(eventName) && !turnId) {
+      return { kind: 'invalid', reason: `${eventName} hook payload has no valid turn_id.` }
+    }
+    if (
+      (eventName === 'SubagentStart' || eventName === 'SubagentStop') &&
+      !agentId
+    ) {
+      return { kind: 'invalid', reason: `${eventName} hook payload has no valid agent_id.` }
+    }
     const fingerprint = fingerprintPayload(
       occurrenceId ? { payload, occurrence_id: occurrenceId } : payload,
     )
     let session = this.sessions.get(sessionId)
-    if (session?.seen.includes(fingerprint)) return { kind: 'replay', sessionId }
+    const rootSessionStart = eventName === 'SessionStart' && agentId === null
+    if (session?.seen.includes(fingerprint) && !rootSessionStart) {
+      return { kind: 'replay', sessionId }
+    }
     if (!session) {
       session = {
         sessionId,
@@ -177,11 +245,17 @@ export class HookLifecycleStore {
         seen: [],
         recentEvents: [],
         subagents: [],
+        configRevision: this.trustedConfigRevision,
+        sessionEndObservedAt: null,
       }
+    }
+    if (rootSessionStart) {
+      session.seen = []
+      session.recentEvents = []
+      session.configRevision = this.trustedConfigRevision
     }
     rememberFingerprint(session, fingerprint, this.maxFingerprintsPerSession)
 
-    const turnId = stringField(payload, 'turn_id', 200)
     const timelineEvent = makeTimelineEvent(
       payload,
       eventName,
@@ -190,10 +264,15 @@ export class HookLifecycleStore {
       occurrenceId ?? fingerprint.slice(0, 24),
       false,
     )
-    if (isLateForStoppedTurn(session, eventName, turnId)) {
+    if (isLateEvent(session, eventName, turnId, agentId)) {
       timelineEvent.late = true
       appendTimeline(session, timelineEvent, this.maxRecentEventsPerSession)
-      updateSubagent(session, timelineEvent, this.maxSubagentsPerSession)
+      if (eventName === 'SubagentStop') {
+        updateSubagent(session, timelineEvent, this.maxSubagentsPerSession, false)
+      }
+      if (agentId && (eventName === 'Stop' || eventName === 'SessionEnd')) {
+        stopExactSubagent(session, agentId, observedAt)
+      }
       this.touch(session)
       return { kind: 'late', sessionId }
     }
@@ -202,72 +281,127 @@ export class HookLifecycleStore {
     updateSubagent(session, timelineEvent, this.maxSubagentsPerSession)
 
     session.observedAt = observedAt
-    session.lastEvent = eventName
+    if (!agentId) session.lastEvent = eventName
     let pendingActionId: string | undefined
 
     switch (eventName) {
       case 'SessionStart':
+        if (agentId) break
+        this.emitPendingEvictions(session.pendingActions.map((action) => action.id))
+        session.pendingActions = []
         session.lifecycle = 'idle'
         session.activeTurnId = null
+        session.lastStoppedTurnId = null
         session.stopEvidence = null
+        session.sessionEndObservedAt = null
+        session.subagents = []
         break
       case 'SessionEnd':
+        if (agentId) {
+          stopExactSubagent(session, agentId, observedAt)
+          this.emitPendingEvictions(
+            session.pendingActions
+              .filter((action) => action.agentId === agentId)
+              .map((action) => action.id),
+          )
+          session.pendingActions = session.pendingActions.filter(
+            (action) => action.agentId !== agentId,
+          )
+          break
+        }
         session.lifecycle = 'ended'
         session.activeTurnId = null
+        this.emitPendingEvictions(session.pendingActions.map((action) => action.id))
         session.pendingActions = []
-        session.stopEvidence = null
+        terminalizeSubagents(session, observedAt)
+        session.sessionEndObservedAt =
+          session.stopEvidence &&
+          session.stopEvidence.observedAt <= observedAt &&
+          session.stopEvidence.expiresAt > observedAt
+            ? observedAt
+            : null
         break
       case 'Stop':
+        if (agentId) {
+          stopExactSubagent(session, agentId, observedAt)
+          this.emitPendingEvictions(
+            session.pendingActions
+              .filter((action) => action.agentId === agentId)
+              .map((action) => action.id),
+          )
+          session.pendingActions = session.pendingActions.filter(
+            (action) => action.agentId !== agentId,
+          )
+          break
+        }
         session.lifecycle = 'idle'
         session.activeTurnId = null
         session.lastStoppedTurnId = turnId
+        this.emitPendingEvictions(session.pendingActions.map((action) => action.id))
         session.pendingActions = []
+        terminalizeSubagents(session, observedAt)
+        session.sessionEndObservedAt = null
         session.stopEvidence = {
           event: 'Stop',
           turnId,
+          agentId: null,
           observedAt,
           expiresAt: observedAt + this.freshnessMs,
         }
         break
       case 'PermissionRequest': {
-        session.lifecycle = 'working'
-        session.activeTurnId = turnId ?? session.activeTurnId
-        session.stopEvidence = null
+        if (!agentId) {
+          session.lifecycle = 'working'
+          session.activeTurnId = turnId ?? session.activeTurnId
+          session.stopEvidence = null
+          session.sessionEndObservedAt = null
+        }
         pendingActionId = `permission-${fingerprint.slice(0, 24)}`
         if (!session.pendingActions.some((action) => action.id === pendingActionId)) {
-          const input = summarizeInput(payload.tool_input)
+          const toolName = stringField(payload, 'tool_name', 200)
+          const cwd = stringField(payload, 'cwd', 4_096)
+          const input = permissionInput(payload, toolName)
           session.pendingActions.push({
             id: pendingActionId,
             kind: 'permission',
             sessionId,
             turnId,
-            toolName: stringField(payload, 'tool_name', 200) ?? 'Unknown tool',
+            agentId,
+            toolName: toolName ?? 'Unknown tool',
+            cwd,
             inputSummary: input.summary,
             inputComplete: input.complete,
+            allowEligible:
+              input.allowEligible && this.trustedConfigRevision !== null,
+            configRevision: this.trustedConfigRevision,
             observedAt,
             expiresAt: observedAt + this.permissionTimeoutMs,
           })
           if (session.pendingActions.length > this.maxPendingActionsPerSession) {
-            session.pendingActions.splice(
+            const evicted = session.pendingActions.splice(
               0,
               session.pendingActions.length - this.maxPendingActionsPerSession,
             )
+            this.emitPendingEvictions(evicted.map((action) => action.id))
           }
         }
         break
       }
       case 'PostToolUse':
-        session.pendingActions = session.pendingActions.filter(
-          (action) => action.turnId !== turnId,
-        )
-        session.lifecycle = 'working'
-        session.activeTurnId = turnId ?? session.activeTurnId
-        session.stopEvidence = null
+        if (!agentId) {
+          session.lifecycle = 'working'
+          session.activeTurnId = turnId ?? session.activeTurnId
+          session.stopEvidence = null
+          session.sessionEndObservedAt = null
+        }
         break
       default:
-        session.lifecycle = 'working'
-        session.activeTurnId = turnId ?? session.activeTurnId
-        session.stopEvidence = null
+        if (!agentId) {
+          session.lifecycle = 'working'
+          session.activeTurnId = turnId ?? session.activeTurnId
+          session.stopEvidence = null
+          session.sessionEndObservedAt = null
+        }
         break
     }
 
@@ -314,7 +448,22 @@ export class HookLifecycleStore {
     while (this.sessions.size > this.maxSessions) {
       const oldest = this.sessions.keys().next().value as string | undefined
       if (!oldest) break
+      const evicted = this.sessions.get(oldest)
       this.sessions.delete(oldest)
+      if (evicted) {
+        this.emitPendingEvictions(evicted.pendingActions.map((action) => action.id))
+      }
+    }
+  }
+
+  private emitPendingEvictions(actionIds: readonly string[]): void {
+    if (actionIds.length === 0) return
+    for (const listener of [...this.pendingEvictionListeners]) {
+      try {
+        listener(actionIds)
+      } catch {
+        // Eviction cleanup must not destabilize lifecycle reduction.
+      }
     }
   }
 }
@@ -341,27 +490,44 @@ function snapshot(
     stopEvidence: session.stopEvidence
       ? { ...session.stopEvidence, fresh: session.stopEvidence.expiresAt > now }
       : null,
+    shutdownEvidence:
+      session.stopEvidence &&
+      session.sessionEndObservedAt !== null &&
+      session.configRevision !== null
+        ? {
+            stopTurnId: session.stopEvidence.turnId,
+            stopAgentId: null,
+            stopObservedAt: session.stopEvidence.observedAt,
+            sessionEndObservedAt: session.sessionEndObservedAt,
+            configRevision: session.configRevision,
+          }
+        : null,
     provenance: {
       source: 'codex-hook-relay',
       trust: 'unverified',
       observedAt: session.observedAt,
       freshUntil,
       fresh: freshUntil > now,
+      configRevision: session.configRevision,
+      controlEligible: session.configRevision !== null,
     },
   }
 }
 
-function isLateForStoppedTurn(
+function isLateEvent(
   session: StoredSession,
   event: CodexHookEventName,
   turnId: string | null,
+  agentId: string | null,
 ): boolean {
+  if (session.lifecycle === 'ended') return agentId !== null || event !== 'SessionStart'
+  if (session.lifecycle !== 'idle' || !session.stopEvidence) return false
+  if (agentId) return true
+  if (event === 'SubagentStart') return true
   return (
-    session.lifecycle === 'idle' &&
-    session.lastStoppedTurnId !== null &&
     turnId === session.lastStoppedTurnId &&
     event !== 'Stop' &&
-    event !== 'UserPromptSubmit' &&
+    event !== 'SessionEnd' &&
     event !== 'SessionStart'
   )
 }
@@ -386,11 +552,54 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? 'null'
 }
 
-function summarizeInput(value: unknown): { summary: string; complete: boolean } {
-  const serialized = typeof value === 'string' ? value : canonicalJson(value)
-  return serialized.length > 8_000
-    ? { summary: `${serialized.slice(0, 7_997)}...`, complete: false }
-    : { summary: serialized, complete: true }
+function permissionInput(
+  payload: Record<string, unknown>,
+  toolName: string | null,
+): { summary: string; complete: boolean; allowEligible: boolean } {
+  if (!Object.prototype.hasOwnProperty.call(payload, 'tool_input')) {
+    return { summary: '<missing>', complete: false, allowEligible: false }
+  }
+  const serialized = exactJson(payload.tool_input)
+  if (serialized === null) {
+    return { summary: '<invalid>', complete: false, allowEligible: false }
+  }
+  const complete = serialized.length <= 8_000
+  const summary = complete ? serialized : `${serialized.slice(0, 7_997)}...`
+  const validTool = toolName !== null && /^[A-Za-z][A-Za-z0-9_.:/-]{0,199}$/.test(toolName)
+  const cwdComplete = stringField(payload, 'cwd', 4_096) !== null
+  const validRelevantInput =
+    toolName === 'Bash' || toolName === 'apply_patch'
+      ? isRecord(payload.tool_input) &&
+        cwdComplete &&
+        Object.prototype.hasOwnProperty.call(payload.tool_input, 'command') &&
+        typeof payload.tool_input.command === 'string' &&
+        payload.tool_input.command.length > 0
+      : Boolean(toolName?.startsWith('mcp__') && isRecord(payload.tool_input))
+  return {
+    summary,
+    complete,
+    allowEligible: complete && validTool && validRelevantInput,
+  }
+}
+
+function exactJson(value: unknown, depth = 0): string | null {
+  if (depth > 20) return null
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return JSON.stringify(value)
+  }
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : null
+  if (Array.isArray(value)) {
+    const values = value.map((item) => exactJson(item, depth + 1))
+    return values.some((item) => item === null) ? null : `[${values.join(',')}]`
+  }
+  if (!isRecord(value)) return null
+  const entries: string[] = []
+  for (const key of Object.keys(value).sort()) {
+    const encoded = exactJson(value[key], depth + 1)
+    if (encoded === null) return null
+    entries.push(`${JSON.stringify(key)}:${encoded}`)
+  }
+  return `{${entries.join(',')}}`
 }
 
 function stringField(
@@ -454,6 +663,7 @@ function updateSubagent(
   session: StoredSession,
   event: HookTimelineEvent,
   maximum: number,
+  allowStart = true,
 ): void {
   if (!event.agentId || (event.eventName !== 'SubagentStart' && event.eventName !== 'SubagentStop')) {
     return
@@ -462,7 +672,8 @@ function updateSubagent(
     agentId: event.agentId,
     agentType: event.agentType,
     turnId: event.turnId,
-    lifecycle: event.eventName === 'SubagentStart' ? 'working' : 'stopped',
+    lifecycle:
+      event.eventName === 'SubagentStart' && allowStart ? 'working' : 'stopped',
     observedAt: event.observedAt,
   }
   session.subagents = session.subagents.filter((agent) => agent.agentId !== event.agentId)
@@ -470,6 +681,26 @@ function updateSubagent(
   if (session.subagents.length > maximum) {
     session.subagents.splice(0, session.subagents.length - maximum)
   }
+}
+
+function terminalizeSubagents(session: StoredSession, observedAt: number): void {
+  session.subagents = session.subagents.map((agent) => ({
+    ...agent,
+    lifecycle: 'stopped',
+    observedAt,
+  }))
+}
+
+function stopExactSubagent(
+  session: StoredSession,
+  agentId: string,
+  observedAt: number,
+): void {
+  session.subagents = session.subagents.map((agent) =>
+    agent.agentId === agentId
+      ? { ...agent, lifecycle: 'stopped', observedAt }
+      : agent,
+  )
 }
 
 function positiveInteger(value: number | undefined, fallback: number, label: string): number {
