@@ -99,6 +99,17 @@ describe("PanelBridge projective mapping", () => {
     expectCornerAlignment(1080, 640, target, 1.5)
   })
 
+  it("accepts a large settled Electron detail quad", () => {
+    const target = corners([
+      [480.4894592716613, 216.50033772664167],
+      [1951.5105407283386, 216.50033772664167],
+      [1951.5105407283386, 1087.4996622733584],
+      [480.4894592716613, 1087.4996622733584]
+    ])
+
+    expectCornerAlignment(1400, 829, target, 0.5)
+  })
+
   it("rejects degenerate, folded, non-finite, and invalid source geometry", () => {
     const collinear = corners([
       [0, 0],

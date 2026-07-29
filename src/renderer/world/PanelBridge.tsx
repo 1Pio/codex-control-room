@@ -87,7 +87,10 @@ function quadIsConvex(corners: PanelScreenCorners): boolean {
     const b = corners[(index + 1) % corners.length]
     const c = corners[(index + 2) % corners.length]
     const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
-    if (!finiteProjectionNumber(cross) || Math.abs(cross) < HOMOGRAPHY_EPSILON) return false
+    // A cross product is measured in squared screen pixels. It can therefore
+    // legitimately exceed the coordinate safety bound on a large panel even
+    // when every projected corner is well within that bound.
+    if (!Number.isFinite(cross) || Math.abs(cross) < HOMOGRAPHY_EPSILON) return false
     const nextDirection = Math.sign(cross)
     if (direction !== 0 && nextDirection !== direction) return false
     direction = nextDirection
@@ -104,6 +107,7 @@ export function solvePanelMatrix3d(
   baseHeight: number,
   corners: PanelScreenCorners
 ): WorldPanelProjection["matrix3d"] | null {
+  const area = signedQuadArea(corners)
   if (
     !finiteProjectionNumber(baseWidth) ||
     !finiteProjectionNumber(baseHeight) ||
@@ -115,7 +119,8 @@ export function solvePanelMatrix3d(
         !finiteProjectionNumber(point.y) ||
         !finiteProjectionNumber(point.depth)
     ) ||
-    Math.abs(signedQuadArea(corners)) < HOMOGRAPHY_EPSILON ||
+    !Number.isFinite(area) ||
+    Math.abs(area) < HOMOGRAPHY_EPSILON ||
     !quadIsConvex(corners)
   ) {
     return null
@@ -130,7 +135,9 @@ export function solvePanelMatrix3d(
   const sumY = topLeft.y - topRight.y + bottomRight.y - bottomLeft.y
   const denominator = deltaX1 * deltaY2 - deltaX2 * deltaY1
 
-  if (!finiteProjectionNumber(denominator) || Math.abs(denominator) < HOMOGRAPHY_EPSILON) {
+  // The determinant is also expressed in squared pixels, so only finiteness
+  // and degeneracy matter here. Coordinate bounds are enforced above.
+  if (!Number.isFinite(denominator) || Math.abs(denominator) < HOMOGRAPHY_EPSILON) {
     return null
   }
 
@@ -180,7 +187,10 @@ export function applyPanelMatrix3d(
   return { x: projectedX, y: projectedY }
 }
 
-function resolvePanelBaseSize(anchor: WorldPanelAnchor): readonly [number, number] {
+function resolvePanelBaseSize(
+  anchor: WorldPanelAnchor,
+  viewportWidth: number
+): readonly [number, number] {
   if (
     anchor.contentSize &&
     finiteProjectionNumber(anchor.contentSize[0]) &&
@@ -188,6 +198,18 @@ function resolvePanelBaseSize(anchor: WorldPanelAnchor): readonly [number, numbe
     anchor.contentSize[0] > 0 &&
     anchor.contentSize[1] > 0
   ) {
+    const [authoredWidth, authoredHeight] = anchor.contentSize
+    const viewportRatio = anchor.contentViewportWidthRatio
+    if (
+      viewportRatio !== undefined &&
+      finiteProjectionNumber(viewportRatio) &&
+      viewportRatio > 0 &&
+      finiteProjectionNumber(viewportWidth) &&
+      viewportWidth > 0
+    ) {
+      const width = Math.min(authoredWidth, viewportWidth * viewportRatio)
+      return [width, width * (authoredHeight / authoredWidth)]
+    }
     return anchor.contentSize
   }
   const baseHeight = MathUtils.clamp(anchor.size[1] * 48, 320, 720)
@@ -382,7 +404,7 @@ export function PanelBridge({
       group.updateWorldMatrix(true, false)
       center.set(0, 0, 0).applyMatrix4(group.matrixWorld)
       projectedCenter.copy(center).project(camera)
-      const [baseWidth, baseHeight] = resolvePanelBaseSize(anchor)
+      const [baseWidth, baseHeight] = resolvePanelBaseSize(anchor, size.width)
       const active = anchor.focus === focus
       const projectedCorners: WorldPanelScreenPoint[] = []
       let minimumX = Number.POSITIVE_INFINITY

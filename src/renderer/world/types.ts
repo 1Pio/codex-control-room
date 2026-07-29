@@ -55,8 +55,10 @@ export interface WorldPanelAnchor {
   focus: WorldFocus
   position: WorldVector3
   size: readonly [width: number, height: number]
-  /** Stable DOM layout size before the panel is projected onto its world quad. */
+  /** Maximum DOM layout size before the panel is projected onto its world quad. */
   contentSize?: readonly [widthCssPixels: number, heightCssPixels: number]
+  /** Shrinks content below its maximum at narrower spatial viewports while preserving aspect ratio. */
+  contentViewportWidthRatio?: number
   rotation?: WorldVector3
   visibleIn?: readonly WorldFocus[]
 }

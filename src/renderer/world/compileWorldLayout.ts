@@ -240,6 +240,9 @@ function freezePanelAnchor(anchor: WorldPanelAnchor): WorldPanelAnchor {
     ...anchor,
     position: freezeVector3(...anchor.position),
     size: Object.freeze([...anchor.size]) as WorldPanelAnchor["size"],
+    contentSize: anchor.contentSize
+      ? Object.freeze([...anchor.contentSize]) as WorldPanelAnchor["contentSize"]
+      : undefined,
     rotation: anchor.rotation ? freezeVector3(...anchor.rotation) : undefined,
     visibleIn: anchor.visibleIn ? Object.freeze([...anchor.visibleIn]) : undefined
   })
@@ -388,7 +391,9 @@ export function compileWorldLayout(
         overviewHeight + 4.75,
         OVERVIEW_PANEL_CENTER[1]
       ),
-      size: [8.8, 8.6],
+      size: [9.6, 10.2],
+      contentSize: [600, 637.5],
+      contentViewportWidthRatio: 0.3,
       rotation: [0, 0, 0],
       visibleIn: ["overview"]
     }),
@@ -397,6 +402,8 @@ export function compileWorldLayout(
       focus: "project",
       position: freezeVector3(projectCenter[0], projectCenter[1] + 4.45, projectCenter[2] - 0.35),
       size: [15.2, 9],
+      contentSize: [1400, 829],
+      contentViewportWidthRatio: 0.78,
       rotation: [0, 0, 0],
       visibleIn: ["project"]
     }),
@@ -413,6 +420,8 @@ export function compileWorldLayout(
       focus: "voice",
       position: freezeVector3(voiceCenter[0], voiceCenter[1] + 7.65, voiceCenter[2]),
       size: [8.8, 5.45],
+      contentSize: [1050, 650.284],
+      contentViewportWidthRatio: 0.56,
       rotation: [0, 0, 0],
       visibleIn: ["voice"]
     })

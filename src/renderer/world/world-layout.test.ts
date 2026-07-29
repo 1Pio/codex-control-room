@@ -102,7 +102,31 @@ describe("compiled Wind Garden layout", () => {
       expect(camera.target[2]).toBe(panel?.position[2])
       expect(camera.position[2]).toBeGreaterThan(panel?.position[2] ?? 0)
       expect(panel?.rotation).toEqual([0, 0, 0])
+      expect(panel?.contentSize).toBeDefined()
+      expect(Object.isFrozen(panel?.contentSize)).toBe(true)
+      expect(
+        Math.abs(
+          (panel?.size[0] ?? 1) / (panel?.size[1] ?? 1) -
+          (panel?.contentSize?.[0] ?? 1) / (panel?.contentSize?.[1] ?? 1)
+        )
+      ).toBeLessThan(0.005)
     }
+  })
+
+  it("authors overview and task surfaces at readable semantic resolutions", () => {
+    const layout = compileWorldLayout(model([project("project-a")]))
+    const overview = layout.panelAnchors.find((anchor) => anchor.id === "overview-attention")
+    const task = layout.panelAnchors.find((anchor) => anchor.id === "project-thread")
+    const voice = layout.panelAnchors.find((anchor) => anchor.id === "voice-exchange")
+
+    expect(overview?.size).toEqual([9.6, 10.2])
+    expect(overview?.contentSize).toEqual([600, 637.5])
+    expect(overview?.contentViewportWidthRatio).toBe(0.3)
+    expect(task?.size).toEqual([15.2, 9])
+    expect(task?.contentSize).toEqual([1400, 829])
+    expect(task?.contentViewportWidthRatio).toBe(0.78)
+    expect(voice?.contentSize).toEqual([1050, 650.284])
+    expect(voice?.contentViewportWidthRatio).toBe(0.56)
   })
 
   it("attaches subagents near their parent with an explicit graph depth", () => {

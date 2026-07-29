@@ -172,12 +172,96 @@ await page.waitForTimeout(10_050);
 const settledProjection = await readProjection(overviewPanel);
 assert(distance(resetProjection, settledProjection) <= 2.5, "The authored camera remains stable for ten seconds without input");
 
+await page.setViewportSize({ width: 2544, height: 1416 });
+await page.waitForTimeout(700);
+const exactOverviewDensity = await page.locator('[data-panel-id="overview-attention"]').evaluate((panel) => {
+  const panelBounds = panel.getBoundingClientRect();
+  const title = panel.querySelector(".lr-project-bay__session-title-row strong");
+  const scroll = panel.querySelector(".lr-project-bay__scroll");
+  const scrollBounds = scroll?.getBoundingClientRect();
+  const baseWidth = Number.parseFloat(getComputedStyle(panel).getPropertyValue("--panel-base-width"));
+  const projectedScale = panelBounds.width / baseWidth;
+  const completeRows = scrollBounds
+    ? Array.from(panel.querySelectorAll(".lr-project-bay__session")).filter((row) => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.top >= scrollBounds.top - 0.5 && bounds.bottom <= scrollBounds.bottom + 0.5;
+      }).length
+    : 0;
+  return {
+    baseWidth,
+    effectiveTitleSize: title
+      ? Number.parseFloat(getComputedStyle(title).fontSize) * projectedScale
+      : 0,
+    completeRows,
+    scrollRatio: scrollBounds ? scrollBounds.height / panelBounds.height : 0,
+  };
+});
+assert(Math.abs(exactOverviewDensity.baseWidth - 600) <= 0.5, "Sessions panel uses its authored high-density content resolution");
+assert(exactOverviewDensity.effectiveTitleSize >= 13.5 && exactOverviewDensity.effectiveTitleSize <= 19, "Sessions task titles remain legible without looking zoomed at the reported window size");
+assert(exactOverviewDensity.completeRows >= 5, "Sessions panel shows at least five complete task rows at the reported window size");
+assert(exactOverviewDensity.scrollRatio >= 0.55, "Sessions list keeps most of its panel height available for tasks");
+
 await page.getByRole("button", { name: /^Task/ }).click();
 await page.waitForSelector('[data-panel-id="project-thread"][data-visible="true"]');
-await page.waitForTimeout(650);
+await page.waitForTimeout(1_600);
 const projectPanel = page.locator('[data-panel-id="project-thread"]');
 const projectProjection = await readProjection(projectPanel);
 assert(projectProjection.projectionAligned, "Focused transcript remains aligned with its physical chassis");
+const exactDetailDensity = await projectPanel.evaluate((panel) => {
+  const panelBounds = panel.getBoundingClientRect();
+  const headerBounds = panel.querySelector(".lr-session-instrument")?.getBoundingClientRect();
+  const bodyBounds = panel.querySelector(".lr-focused-session__body")?.getBoundingClientRect();
+  const viewport = panel.querySelector(".lr-transcript__viewport");
+  const viewportBounds = viewport?.getBoundingClientRect();
+  const bodyText = panel.querySelector(".lr-transcript-entry__body");
+  const title = panel.querySelector(".lr-session-instrument h1");
+  const content = panel.querySelector(".lr-transcript__content");
+  const baseHeight = Number.parseFloat(getComputedStyle(panel).getPropertyValue("--panel-base-height"));
+  const projectedScale = panelBounds.height / baseHeight;
+  const lowerRows = Array.from(panel.querySelectorAll(
+    ".lr-focused-session > .lr-session-shelf, " +
+    ".lr-focused-session > .lr-surface-state--compact, " +
+    ".lr-focused-session > .lr-steering-composer",
+  ));
+  const lowerHeight = lowerRows.reduce((height, row) => height + row.getBoundingClientRect().height, 0);
+  const visibleEntries = viewportBounds
+    ? Array.from(panel.querySelectorAll(".lr-transcript-entry")).filter((entry) => {
+        const bounds = entry.getBoundingClientRect();
+        return bounds.bottom > viewportBounds.top && bounds.top < viewportBounds.bottom;
+      }).length
+    : 0;
+  return {
+    visible: panel.getAttribute("data-visible"),
+    opacity: getComputedStyle(panel).opacity,
+    baseHeight,
+    panelWidthRatio: panelBounds.width / window.innerWidth,
+    panelHeightRatio: panelBounds.height / window.innerHeight,
+    headerRatio: headerBounds ? headerBounds.height / panelBounds.height : 1,
+    bodyHeight: bodyBounds?.height ?? 0,
+    bodyRatio: bodyBounds ? bodyBounds.height / panelBounds.height : 0,
+    viewportHeight: viewportBounds?.height ?? 0,
+    lowerRatio: lowerHeight / panelBounds.height,
+    visibleEntries,
+    effectiveBodyFont: bodyText
+      ? Number.parseFloat(getComputedStyle(bodyText).fontSize) * projectedScale
+      : 0,
+    effectiveTitleFont: title
+      ? Number.parseFloat(getComputedStyle(title).fontSize) * projectedScale
+      : 0,
+    effectiveTranscriptPadding: content
+      ? Number.parseFloat(getComputedStyle(content).paddingLeft) * projectedScale
+      : 0,
+  };
+});
+assert(exactDetailDensity.visible === "true" && exactDetailDensity.opacity === "1", "Detail HTML remains painted after the full camera transition at the reported window size");
+assert(Math.abs(exactDetailDensity.baseHeight - 829) <= 0.5, "Detail panel uses its authored high-density content resolution");
+assert(exactDetailDensity.panelWidthRatio >= 0.55 && exactDetailDensity.panelWidthRatio <= 0.7 && exactDetailDensity.panelHeightRatio >= 0.58 && exactDetailDensity.panelHeightRatio <= 0.72, "Detail panel keeps a useful world perimeter at the reported window size");
+assert(exactDetailDensity.headerRatio <= 0.24, "Detail identity header does not dominate the task surface");
+assert(exactDetailDensity.bodyHeight >= 320 && exactDetailDensity.bodyRatio >= 0.42 && exactDetailDensity.viewportHeight >= 320, "Detail body reserves a substantial usable transcript viewport");
+assert(exactDetailDensity.lowerRatio <= 0.3, "Detail support rows cannot collapse the transcript");
+assert(exactDetailDensity.visibleEntries >= 1, "At least one transcript entry is visible without scrolling");
+assert(exactDetailDensity.effectiveBodyFont >= 14 && exactDetailDensity.effectiveBodyFont <= 19 && exactDetailDensity.effectiveTitleFont >= 24 && exactDetailDensity.effectiveTitleFont <= 34, "Detail typography remains readable without looking zoomed");
+assert(exactDetailDensity.effectiveTranscriptPadding >= 28 && exactDetailDensity.effectiveTranscriptPadding <= 56, "Detail transcript keeps calm but space-efficient horizontal padding");
 assert(await page.getByRole("heading", { name: "Polish the spatial control room" }).count() === 1, "Selected Codex transcript surface is visible");
 assert(await page.getByText("Ambient Desktop turns remain view-only.", { exact: false }).count() > 0, "Ambient Desktop task is truthfully view-only");
 assert(await page.getByRole("button", { name: /Allow apply_patch/ }).isEnabled(), "Complete ambient permission exposes an explicit allow action");
@@ -187,9 +271,54 @@ assert(await page.locator(".live-room__request-evidence").getByText("/Users/demo
 assert(await page.getByRole("heading", { name: "Polish the spatial control room" }).evaluate((element) => element === document.activeElement), "Task focus moves DOM focus to the active panel heading");
 await page.screenshot({ path: `${outputDirectory}/project.png`, animations: "disabled" });
 
+await page.setViewportSize({ width: 1500, height: 940 });
+await page.waitForTimeout(500);
+const mediumDetailType = await readEffectivePanelType(projectPanel, {
+  body: ".lr-transcript-entry__body",
+  title: ".lr-session-instrument h1",
+});
+assert(mediumDetailType.body >= 13.5 && mediumDetailType.title >= 23, "Detail typography remains readable in a common medium spatial window");
+
 await page.keyboard.press("Escape");
 await page.waitForSelector('[data-panel-id="overview-attention"][data-visible="true"]');
+await page.waitForTimeout(500);
+const mediumOverviewType = await readEffectivePanelType(overviewPanel, {
+  title: ".lr-project-bay__session-title-row strong",
+}, "width");
+assert(mediumOverviewType.title >= 13, "Sessions typography remains readable in a common medium spatial window");
+
+await page.setViewportSize({ width: 1320, height: 701 });
+await page.waitForTimeout(400);
+await page.getByRole("button", { name: /^Task/ }).click();
+await page.waitForSelector('[data-panel-id="project-thread"][data-visible="true"]');
+await page.waitForTimeout(500);
+const dockedBoundaryBody = await page.locator(".lr-focused-session__body").boundingBox();
+assert(Boolean(dockedBoundaryBody && dockedBoundaryBody.height >= 160), "Docked detail keeps a usable body at its widest compact viewport");
+await page.keyboard.press("Escape");
+await page.waitForSelector('[data-panel-id="overview-attention"][data-visible="true"]');
+
+await page.setViewportSize({ width: 1321, height: 701 });
+await page.waitForTimeout(500);
+const boundaryOverviewType = await readEffectivePanelType(overviewPanel, {
+  title: ".lr-project-bay__session-title-row strong",
+}, "width");
+assert(boundaryOverviewType.title >= 13, `Sessions typography does not collapse immediately above the spatial breakpoint (${boundaryOverviewType.title.toFixed(2)}px)`);
+await page.getByRole("button", { name: /^Task/ }).click();
+await page.waitForSelector('[data-panel-id="project-thread"][data-visible="true"]');
+await page.waitForTimeout(900);
+const boundaryDetailType = await readEffectivePanelType(projectPanel, {
+  body: ".lr-transcript-entry__body",
+  title: ".lr-session-instrument h1",
+});
+assert(boundaryDetailType.body >= 13 && boundaryDetailType.title >= 23, `Detail typography does not collapse immediately above the spatial breakpoint (${boundaryDetailType.body.toFixed(2)}px body, ${boundaryDetailType.title.toFixed(2)}px title)`);
+const spatialBoundaryBody = await page.locator(".lr-focused-session__body").boundingBox();
+assert(Boolean(spatialBoundaryBody && dockedBoundaryBody && spatialBoundaryBody.height >= dockedBoundaryBody.height * 0.95), `Entering spatial mode does not shrink the primary detail body below its docked allocation (${spatialBoundaryBody?.height.toFixed(1) ?? "missing"}px spatial, ${dockedBoundaryBody?.height.toFixed(1) ?? "missing"}px docked)`);
+await page.keyboard.press("Escape");
+await page.waitForSelector('[data-panel-id="overview-attention"][data-visible="true"]');
+await page.setViewportSize({ width: 1500, height: 940 });
+await page.waitForTimeout(500);
 await page.keyboard.press("j");
+await page.waitForTimeout(120);
 const selectedRailTask = page.locator(".lr-project-bay__session[aria-current='page']");
 assert(await selectedRailTask.evaluate((element) => element === document.activeElement), "J and K navigation focuses the selected task control");
 const selectedBounds = await selectedRailTask.boundingBox();
@@ -237,6 +366,30 @@ const voiceIndicatorTextFits = await page.locator('[data-panel-id="voice-exchang
   });
 });
 assert(voiceIndicatorTextFits, "Every voice source indicator text span fits inside itself and the projected panel");
+const mediumVoiceType = await readEffectivePanelType(page.locator('[data-panel-id="voice-exchange"]'), {
+  user: '.lr-voice-evidence__message[data-speaker="user"] p',
+  assistant: '.lr-voice-evidence__message:not([data-speaker="user"]) p',
+  title: ".lr-voice-evidence__heading h2",
+}, "width");
+assert(mediumVoiceType.user >= 13 && mediumVoiceType.assistant >= 14 && mediumVoiceType.title >= 23, "Voice typography remains readable in a common medium spatial window");
+await page.setViewportSize({ width: 2544, height: 1416 });
+await page.waitForTimeout(700);
+const exactVoiceType = await readEffectivePanelType(page.locator('[data-panel-id="voice-exchange"]'), {
+  user: '.lr-voice-evidence__message[data-speaker="user"] p',
+  assistant: '.lr-voice-evidence__message:not([data-speaker="user"]) p',
+  title: ".lr-voice-evidence__heading h2",
+}, "width");
+assert(exactVoiceType.user <= 19.5 && exactVoiceType.assistant <= 24 && exactVoiceType.title <= 36, "Voice typography does not become oversized at the reported window size");
+await page.setViewportSize({ width: 1321, height: 701 });
+await page.waitForTimeout(500);
+const boundaryVoiceType = await readEffectivePanelType(page.locator('[data-panel-id="voice-exchange"]'), {
+  user: '.lr-voice-evidence__message[data-speaker="user"] p',
+  assistant: '.lr-voice-evidence__message:not([data-speaker="user"]) p',
+  title: ".lr-voice-evidence__heading h2",
+}, "width");
+assert(boundaryVoiceType.user >= 13 && boundaryVoiceType.assistant >= 14 && boundaryVoiceType.title >= 23, `Voice typography does not collapse immediately above the spatial breakpoint (${boundaryVoiceType.user.toFixed(2)}px user, ${boundaryVoiceType.assistant.toFixed(2)}px assistant, ${boundaryVoiceType.title.toFixed(2)}px title)`);
+await page.setViewportSize({ width: 1500, height: 940 });
+await page.waitForTimeout(500);
 await page.screenshot({ path: `${outputDirectory}/voice.png`, animations: "disabled" });
 
 await page.getByRole("button", { name: /Open Settings Doctor/ }).click();
@@ -340,6 +493,10 @@ await browser.close();
 process.stdout.write(`${JSON.stringify({
   baseUrl,
   assertions,
+  density: {
+    overview: exactOverviewDensity,
+    detail: exactDetailDensity,
+  },
   summary,
   consoleErrors,
   rendererErrors,
@@ -365,6 +522,22 @@ async function readProjection(locator) {
         Math.abs(box.height - projectedHeight) <= 3,
     };
   });
+}
+
+async function readEffectivePanelType(locator, selectors, axis = "height") {
+  return locator.evaluate((panel, input) => {
+    const bounds = panel.getBoundingClientRect();
+    const style = getComputedStyle(panel);
+    const base = Number.parseFloat(style.getPropertyValue(
+      input.axis === "width" ? "--panel-base-width" : "--panel-base-height",
+    ));
+    const projected = input.axis === "width" ? bounds.width : bounds.height;
+    const scale = projected / base;
+    return Object.fromEntries(Object.entries(input.selectors).map(([key, selector]) => {
+      const element = panel.querySelector(selector);
+      return [key, element ? Number.parseFloat(getComputedStyle(element).fontSize) * scale : 0];
+    }));
+  }, { selectors, axis });
 }
 
 async function findEmptyCanvasDrag(page, canvasBox) {

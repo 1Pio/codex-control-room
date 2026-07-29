@@ -919,7 +919,7 @@ export function App() {
       if (key === "a") {
         event.preventDefault();
         if (!arrangementAvailable) {
-          setNotice("Docked layout fixes panels in place. Use a window wider than 1100px and taller than 700px to arrange them in 3D.");
+          setNotice("Docked layout fixes panels in place. Use a window wider than 1320px and taller than 700px to arrange them in 3D.");
         } else {
           setArrangeMode((current) => !current);
         }
@@ -1079,7 +1079,7 @@ export function App() {
         onVoice={() => setFocus("voice")}
         onArrange={() => {
           if (!arrangementAvailable) {
-            setNotice("Docked layout fixes panels in place. Use a window wider than 1100px and taller than 700px to arrange them in 3D.");
+            setNotice("Docked layout fixes panels in place. Use a window wider than 1320px and taller than 700px to arrange them in 3D.");
           } else {
             setArrangeMode((current) => !current);
           }
@@ -1523,7 +1523,7 @@ function WorldSettings({ preferences, onUpdate }: {
   );
 }
 
-const SPATIAL_ARRANGEMENT_MEDIA = "(min-width: 1101px) and (min-height: 701px)";
+const SPATIAL_ARRANGEMENT_MEDIA = "(min-width: 1321px) and (min-height: 701px)";
 
 function useSpatialArrangementAvailability(): boolean {
   const [available, setAvailable] = useState(() =>

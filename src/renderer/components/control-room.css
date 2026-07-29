@@ -361,6 +361,35 @@
   line-height: 1.55;
 }
 
+.lr-project-bay > .lr-surface-state--compact {
+  gap: 9px;
+  padding: 10px 12px;
+}
+
+.lr-project-bay > .lr-surface-state--compact .lr-surface-state__copy strong {
+  font-size: 0.875rem;
+}
+
+.lr-project-bay > .lr-surface-state--compact .lr-surface-state__copy p {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.lr-focused-session > .lr-surface-state--compact {
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+}
+
+.lr-focused-session > .lr-surface-state--compact .lr-surface-state__copy strong {
+  font-size: 0.8125rem;
+}
+
+.lr-focused-session > .lr-surface-state--compact .lr-surface-state__copy p {
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
 .lr-indicator {
   display: inline-flex;
   min-height: 28px;
@@ -430,14 +459,14 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 18px 14px;
+  padding: 14px 16px 11px;
   border-bottom: 1px solid var(--lr-line);
 }
 
 .lr-project-bay__heading h2 {
   margin: 2px 0 0;
   font-family: "Lyon Text", "Newsreader", "Georgia", serif;
-  font-size: 1.55rem;
+  font-size: 1.35rem;
   font-weight: 500;
   letter-spacing: -0.025em;
   line-height: 1.12;
@@ -463,7 +492,7 @@
 }
 
 .lr-project-bay__group-heading {
-  padding: 14px 16px 11px;
+  padding: 10px 14px 8px;
   border-bottom: 1px solid var(--lr-line);
 }
 
@@ -488,7 +517,7 @@
 
 .lr-project-bay__project-action strong,
 .lr-project-bay__project-label strong {
-  font-size: 1rem;
+  font-size: 0.875rem;
   font-weight: 680;
   line-height: 1.35;
 }
@@ -497,12 +526,12 @@
 .lr-project-bay__project-label span,
 .lr-project-bay__group-heading p {
   color: var(--lr-faint);
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   line-height: 1.4;
 }
 
 .lr-project-bay__group-heading p {
-  margin: 5px 0 0;
+  margin: 3px 0 0;
   overflow: hidden;
   font-family: "SF Mono", "Geist Mono", monospace;
   text-overflow: ellipsis;
@@ -523,11 +552,11 @@
   appearance: none;
   display: grid;
   width: 100%;
-  min-height: 64px;
+  min-height: 72px;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  gap: 11px;
-  padding: 13px 16px;
+  gap: 9px;
+  padding: 9px 14px;
   border: 0;
   color: inherit;
   background: transparent;
@@ -582,7 +611,7 @@
 .lr-project-bay__session-copy {
   display: grid;
   min-width: 0;
-  gap: 5px;
+  gap: 3px;
   color: var(--lr-ink);
 }
 
@@ -597,7 +626,7 @@
 .lr-project-bay__session-title-row strong {
   min-width: 0;
   overflow: hidden;
-  font-size: 1rem;
+  font-size: 0.875rem;
   font-weight: 650;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -608,22 +637,27 @@
   margin-left: auto;
   color: var(--lr-faint);
   font-family: "SF Mono", "Geist Mono", monospace;
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   white-space: nowrap;
 }
 
 .lr-project-bay__session-reason {
+  overflow: hidden;
   color: var(--lr-muted);
-  font-size: 1rem;
-  line-height: 1.45;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lr-project-bay__session-meta {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
   color: var(--lr-faint);
   font-family: "SF Mono", "Geist Mono", monospace;
-  font-size: 0.6875rem;
-  line-height: 1.4;
+  font-size: 0.625rem;
+  line-height: 1.35;
+  white-space: nowrap;
 }
 
 .lr-project-bay__session-meta span + span::before {
@@ -635,7 +669,7 @@
   margin: 0;
   padding: 14px 16px 18px;
   color: var(--lr-muted);
-  font-size: 1rem;
+  font-size: 0.875rem;
   line-height: 1.55;
 }
 
@@ -644,8 +678,8 @@
 .lr-session-instrument {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(220px, 0.8fr);
-  gap: 12px 22px;
-  padding: 18px 22px 16px;
+  gap: 8px 18px;
+  padding: 14px 18px 12px;
   border-bottom: 1px solid var(--lr-line);
   background: color-mix(in srgb, var(--lr-surface-deep) 96%, transparent);
 }
@@ -664,7 +698,7 @@
   margin-top: 3px;
   overflow: hidden;
   font-family: "Lyon Text", "Newsreader", "Georgia", serif;
-  font-size: clamp(1.35rem, 2.1vw, 1.9rem);
+  font-size: 1.7rem;
   font-weight: 500;
   letter-spacing: -0.03em;
   line-height: 1.12;
@@ -673,18 +707,22 @@
 }
 
 .lr-session-instrument__project {
-  margin-top: 6px;
+  margin-top: 5px;
   color: var(--lr-muted);
-  font-size: 1rem;
+  font-size: 0.875rem;
   font-weight: 620;
   line-height: 1.4;
 }
 
 .lr-session-instrument__detail {
-  margin-top: 4px;
+  display: -webkit-box;
+  margin-top: 3px;
+  overflow: hidden;
   color: var(--lr-faint);
-  font-size: 0.875rem;
-  line-height: 1.45;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .lr-session-instrument__status,
@@ -723,25 +761,31 @@
 }
 
 .lr-session-shelf {
-  display: flex;
+  display: grid;
+  max-height: 148px;
   min-height: 60px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   justify-content: space-between;
   gap: 18px;
   padding: 8px 14px;
   border-top: 1px solid var(--lr-line);
+  overflow: hidden;
   background: var(--lr-surface-deep);
 }
 
 .lr-session-shelf__copy {
   min-width: 0;
+  max-height: 130px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .lr-session-shelf__copy p {
   margin: 0;
   color: var(--lr-muted);
-  font-size: 1rem;
-  line-height: 1.45;
+  font-size: 0.875rem;
+  line-height: 1.4;
 }
 
 /* Activity timeline */
@@ -927,7 +971,7 @@
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: minmax(176px, 0.25fr) minmax(0, 1fr);
+  grid-template-columns: minmax(220px, 0.22fr) minmax(0, 1fr);
 }
 
 .lr-focused-session__transcript-column {
@@ -968,8 +1012,8 @@
   min-height: 100%;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 22px;
-  padding: clamp(24px, 3vw, 44px) clamp(22px, 4.5vw, 64px) 52px;
+  gap: 20px;
+  padding: 28px 40px 42px;
 }
 
 .lr-transcript-entry {
@@ -1013,7 +1057,7 @@
 .lr-transcript-entry__body {
   color: var(--lr-ink);
   font-size: 1rem;
-  line-height: 1.68;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
@@ -1245,7 +1289,7 @@
 .lr-voice-evidence__heading h2 {
   margin-top: 3px;
   font-family: "Lyon Text", "Newsreader", "Georgia", serif;
-  font-size: clamp(1.4rem, 2.5vw, 2.05rem);
+  font-size: 1.75rem;
   font-weight: 500;
   letter-spacing: -0.03em;
   line-height: 1.12;
@@ -1309,7 +1353,7 @@
 
 .lr-voice-evidence__message p {
   font-family: "Lyon Text", "Newsreader", "Georgia", serif;
-  font-size: clamp(1.15rem, 2vw, 1.6rem);
+  font-size: 1.125rem;
   letter-spacing: -0.018em;
   line-height: 1.42;
   overflow-wrap: anywhere;
@@ -1496,6 +1540,16 @@
   line-height: 1.5;
 }
 
+@media (min-width: 1321px) and (max-width: 1400px) and (min-height: 701px) {
+  .lr-session-instrument h1 {
+    font-size: 1.9rem;
+  }
+
+  .lr-transcript-entry__body {
+    font-size: 1.0625rem;
+  }
+}
+
 @media (max-width: 880px) {
   .lr-focused-session__body {
     grid-template-columns: minmax(0, 1fr);
@@ -1546,6 +1600,10 @@
   }
 
   .lr-session-instrument {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lr-session-shelf {
     grid-template-columns: minmax(0, 1fr);
   }
 
