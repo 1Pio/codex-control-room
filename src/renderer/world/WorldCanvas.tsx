@@ -21,6 +21,7 @@ export function WorldCanvas({
   className,
   style,
   onPanelProjectionChange,
+  onInstrumentProjectionChange,
   onFrameMetrics,
   onSelectSession
 }: WorldCanvasProps): ReactElement {
@@ -80,6 +81,7 @@ export function WorldCanvas({
         panelAnchors={panelAnchors}
         maxPointerLookDegrees={maxPointerLookDegrees}
         onPanelProjectionChange={onPanelProjectionChange}
+        onInstrumentProjectionChange={onInstrumentProjectionChange}
         onFrameMetrics={onFrameMetrics}
         onSelectSession={onSelectSession}
       />

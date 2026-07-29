@@ -50,6 +50,10 @@ try {
             overall: doctorBefore.overall,
             localConfig: doctorBefore.localConfig.state,
             runtime: doctorBefore.runtime.state,
+            allScopesTrusted: doctorBefore.runtime.allScopesTrusted,
+            trustedEvents: doctorBefore.runtime.trustedEvents.length,
+            untrustedEvents: doctorBefore.runtime.untrustedEvents.length,
+            runtimeErrors: doctorBefore.runtime.errors.length,
             relay: doctorBefore.relay.state,
           }
         : null,
@@ -59,6 +63,10 @@ try {
             overall: doctorAfter.overall,
             localConfig: doctorAfter.localConfig.state,
             runtime: doctorAfter.runtime.state,
+            allScopesTrusted: doctorAfter.runtime.allScopesTrusted,
+            trustedEvents: doctorAfter.runtime.trustedEvents.length,
+            untrustedEvents: doctorAfter.runtime.untrustedEvents.length,
+            runtimeErrors: doctorAfter.runtime.errors.length,
             relay: doctorAfter.relay.state,
           }
         : null,
@@ -75,7 +83,14 @@ try {
     throw new Error("Real Codex discovery returned no tasks.");
   }
   if (!result.runtimeVersion || !result.runtimeSource) {
-    throw new Error("The installed Codex runtime was not identified.");
+    throw new Error(
+      `The installed Codex runtime was not identified: ${JSON.stringify({
+        adapterState: result.adapterState,
+        runtimeVersion: result.runtimeVersion,
+        runtimeSource: result.runtimeSource,
+        doctorRuntime: result.doctorAfter?.runtime ?? null,
+      })}`,
+    );
   }
   if (result.doctorAfter?.relay !== "listening") {
     throw new Error("The user-only hook relay is not listening.");

@@ -1160,10 +1160,15 @@ function isHooksListResult(value: unknown): value is HooksListResult {
 }
 
 function parseCodexVersion(userAgent: string): string | null {
-  const match = /(?:codex(?:_cli_rs|-cli)?)[\s/]+([0-9]+(?:\.[0-9]+){1,3}(?:[-+][\w.-]+)?)/i.exec(
-    userAgent,
-  )
-  return match?.[1] ?? null
+  const patterns = [
+    /^codex desktop\/([0-9]+(?:\.[0-9]+){1,3}(?:[-+][\w.-]+)?)(?:\s|$)/i,
+    /^codex(?:_cli_rs|-cli)?[\s/]+([0-9]+(?:\.[0-9]+){1,3}(?:[-+][\w.-]+)?)(?:\s|$)/i,
+  ]
+  for (const pattern of patterns) {
+    const match = pattern.exec(userAgent)
+    if (match) return match[1]
+  }
+  return null
 }
 
 function isThreadResumeResult(value: unknown): value is ThreadResumeResult {

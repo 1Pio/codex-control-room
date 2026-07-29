@@ -9,8 +9,7 @@ describe("Wind Garden quality profiles", () => {
   it("exposes the complete renderer budget for each public profile", () => {
     expect(WORLD_QUALITY_PROFILES.high).toMatchObject({
       terrainSegments: [128, 112],
-      meadowInstances: 3_600,
-      foliageInstances: 3_600,
+      meadowInstances: 16_500,
       treeInstances: 120,
       shadowMapSize: 2048,
       shadowRefreshHz: 15,
@@ -22,7 +21,7 @@ describe("Wind Garden quality profiles", () => {
     })
     expect(WORLD_QUALITY_PROFILES.balanced).toMatchObject({
       terrainSegments: [96, 80],
-      meadowInstances: 2_200,
+      meadowInstances: 10_000,
       treeInstances: 80,
       shadowMapSize: 1024,
       shadowRefreshHz: 8,
@@ -30,7 +29,7 @@ describe("Wind Garden quality profiles", () => {
     })
     expect(WORLD_QUALITY_PROFILES.remote).toMatchObject({
       terrainSegments: [72, 60],
-      meadowInstances: 1_000,
+      meadowInstances: 4_600,
       treeInstances: 48,
       shadowMapSize: 512,
       shadowRefreshHz: 4,
@@ -38,7 +37,7 @@ describe("Wind Garden quality profiles", () => {
     })
     expect(WORLD_QUALITY_PROFILES.low).toMatchObject({
       terrainSegments: [48, 40],
-      meadowInstances: 400,
+      meadowInstances: 1_800,
       treeInstances: 24,
       shadowMapSize: 512,
       shadowRefreshHz: 0,
@@ -46,23 +45,10 @@ describe("Wind Garden quality profiles", () => {
     })
   })
 
-  it("keeps the legacy foliage alias synchronized with meadow overrides", () => {
-    const legacy = resolveWorldQuality({ foliageInstances: 740 })
-    const preferred = resolveWorldQuality({
-      foliageInstances: 740,
-      meadowInstances: 1_280
-    })
-
-    expect(legacy.meadowInstances).toBe(740)
-    expect(legacy.foliageInstances).toBe(740)
-    expect(preferred.meadowInstances).toBe(1_280)
-    expect(preferred.foliageInstances).toBe(1_280)
-  })
-
   it("normalizes custom budgets to supported renderer limits", () => {
     const quality = resolveWorldQuality({
       terrainSegments: [999, 4],
-      meadowInstances: 12_000,
+      meadowInstances: 99_000,
       treeInstances: 800,
       shadowMapSize: 2048,
       shadowRefreshHz: 15,
@@ -72,8 +58,7 @@ describe("Wind Garden quality profiles", () => {
     })
 
     expect(quality.terrainSegments).toEqual([128, 32])
-    expect(quality.meadowInstances).toBe(3_600)
-    expect(quality.foliageInstances).toBe(3_600)
+    expect(quality.meadowInstances).toBe(16_500)
     expect(quality.treeInstances).toBe(120)
     expect(quality.shadowMapSize).toBe(2048)
     expect(quality.shadowRefreshHz).toBe(15)

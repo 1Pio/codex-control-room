@@ -21,6 +21,7 @@ class AppServerFixture extends EventEmitter {
   private readonly resumeSessionId: string | null
   private readonly earlyTurnStartRequestTurnId: string | null
   private readonly turnStartResult: 'success' | 'error' | 'deferred'
+  private readonly userAgent: string
   private deferredTurnStartId: string | number | null = null
 
   constructor(options: {
@@ -30,6 +31,7 @@ class AppServerFixture extends EventEmitter {
     resumeSessionId?: string | null
     earlyTurnStartRequestTurnId?: string
     turnStartResult?: 'success' | 'error' | 'deferred'
+    userAgent?: string
   } = {}) {
     super()
     this.failThreadList = options.failThreadList ?? false
@@ -38,6 +40,7 @@ class AppServerFixture extends EventEmitter {
     this.resumeSessionId = options.resumeSessionId === undefined ? 'requested' : options.resumeSessionId
     this.earlyTurnStartRequestTurnId = options.earlyTurnStartRequestTurnId ?? null
     this.turnStartResult = options.turnStartResult ?? 'success'
+    this.userAgent = options.userAgent ?? 'codex_cli_rs/0.144.5 (macOS 15.0; arm64)'
     this.stdin.on('data', (chunk) => this.consume(chunk.toString()))
   }
 
@@ -78,7 +81,7 @@ class AppServerFixture extends EventEmitter {
         `${JSON.stringify({
           id,
           result: {
-            userAgent: 'codex_cli_rs/0.144.5 (macOS 15.0; arm64)',
+            userAgent: this.userAgent,
             codexHome: '/tmp/codex-home',
             platformFamily: 'unix',
             platformOs: 'macos',
@@ -235,6 +238,43 @@ describe('CodexAdapter', () => {
     })
     expect(adapter.capabilities.resumeAndSend.enabled).toBe(false)
     expect(adapter.capabilities.steer.enabled).toBe(false)
+    adapter.dispose()
+  })
+
+  it('identifies the current official Codex Desktop user-agent version narrowly', async () => {
+    const fixture = new AppServerFixture({
+      userAgent:
+        'Codex Desktop/0.146.0-alpha.3.1 (Mac OS 26.4.0; arm64) dumb (Codex Control Room)',
+    })
+    const adapter = new CodexAdapter({
+      resolveExecutable: async () => ({ path: '/bundle/codex', source: 'chatgpt-bundle' }),
+      spawnProcess: () => fixture as unknown as RpcProcess,
+      idleTimeoutMs: 60_000,
+    })
+
+    await adapter.listThreads()
+
+    expect(adapter.getRuntimeInfo()).toMatchObject({
+      serverUserAgent:
+        'Codex Desktop/0.146.0-alpha.3.1 (Mac OS 26.4.0; arm64) dumb (Codex Control Room)',
+      version: '0.146.0-alpha.3.1',
+    })
+    adapter.dispose()
+  })
+
+  it('does not infer a version from an arbitrary Codex-compatible user agent', async () => {
+    const fixture = new AppServerFixture({
+      userAgent: 'ThirdParty/9.8.7 Codex compatible runtime',
+    })
+    const adapter = new CodexAdapter({
+      resolveExecutable: async () => ({ path: '/bundle/codex', source: 'chatgpt-bundle' }),
+      spawnProcess: () => fixture as unknown as RpcProcess,
+      idleTimeoutMs: 60_000,
+    })
+
+    await adapter.listThreads()
+
+    expect(adapter.getRuntimeInfo()?.version).toBeNull()
     adapter.dispose()
   })
 

@@ -13,14 +13,14 @@ export const DEFAULT_CAMERA_ANCHORS: Readonly<
     fov: 42
   },
   project: {
-    position: [0, 5.8, 17],
+    position: [0, 6.2, 18.2],
     target: [0, 4.9, -2.1],
-    fov: 38
+    fov: 40
   },
   voice: {
-    position: [0, 7.5, 15.5],
+    position: [0, 7.8, 17.2],
     target: [0, 7.4, -0.3],
-    fov: 35
+    fov: 37
   }
 }
 
@@ -37,7 +37,7 @@ export const DEFAULT_PANEL_ANCHORS: readonly WorldPanelAnchor[] = [
     id: "project-thread",
     focus: "project",
     position: [0, 4.9, -2.1],
-    size: [20, 11],
+    size: [15.2, 9],
     rotation: [0, 0, 0],
     visibleIn: ["project"]
   },
@@ -47,13 +47,13 @@ export const DEFAULT_PANEL_ANCHORS: readonly WorldPanelAnchor[] = [
     position: [7.3, 4.2, -1.2],
     size: [8.5, 1.7],
     rotation: [0, -0.18, 0],
-    visibleIn: ["voice"]
+    visibleIn: []
   },
   {
     id: "voice-exchange",
     focus: "voice",
     position: [0, 7.4, -0.3],
-    size: [10.2, 6.1],
+    size: [8.8, 5.45],
     rotation: [0, 0, 0],
     visibleIn: ["voice"]
   }

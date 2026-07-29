@@ -5,3 +5,5 @@ allowBuilds:
   electron: true
   electron-winstaller: false
   esbuild: true
+
+autoInstallPeers: false

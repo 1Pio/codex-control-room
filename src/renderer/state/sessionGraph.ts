@@ -505,6 +505,10 @@ export function selectPendingActions(
 ): PendingAction[] {
   return Object.values(state.pendingActionsById)
     .filter((action) => !sessionId || action.sessionId === sessionId)
+    .filter(
+      (action) =>
+        sourceStateForProvenance(state, action.provenance)?.health === "fresh",
+    )
     .sort(compareObservedEntities);
 }
 
@@ -541,10 +545,82 @@ function applyHookSnapshot(
   observationKey: string,
 ): LiveRoomState {
   let next = registerFreshSource(state, source, observationKey);
+  next = reconcileOmittedHookSessions(next, source, sessions);
   for (const snapshot of sessions) {
     next = upsertHookSession(next, snapshot, source);
   }
   return next;
+}
+
+function reconcileOmittedHookSessions(
+  state: LiveRoomState,
+  source: ObservationRef,
+  snapshots: readonly CodexHookSessionSnapshot[],
+): LiveRoomState {
+  const includedProviderIds = new Set<string>();
+  for (const snapshot of snapshots) {
+    includedProviderIds.add(snapshot.providerSessionId);
+    for (const subagent of snapshot.subagents ?? []) {
+      includedProviderIds.add(subagent.providerSessionId);
+    }
+  }
+
+  let changed = false;
+  const pendingActionsById = { ...state.pendingActionsById };
+  const sessionsById = { ...state.sessionsById };
+  for (const session of Object.values(state.sessionsById)) {
+    const observedBySource = session.provenance.some(
+      (provenance) =>
+        provenance.kind === "codex-hook" && provenance.sourceId === source.sourceId,
+    );
+    if (!observedBySource || includedProviderIds.has(session.providerSessionId)) continue;
+
+    const omissionReason =
+      "Session was not present in the source's current complete hook snapshot.";
+    const lifecycleOwnedBySource =
+      session.lifecycle.provenance.kind === "codex-hook" &&
+      session.lifecycle.provenance.sourceId === source.sourceId;
+    const attentionOwnedBySource =
+      session.attention.kind !== "none" &&
+      session.attention.provenance.kind === "codex-hook" &&
+      session.attention.provenance.sourceId === source.sourceId;
+    const capabilities = { ...session.capabilities };
+    for (const name of Object.keys(capabilities) as CapabilityName[]) {
+      const capability = capabilities[name];
+      if (
+        capability.available &&
+        capability.provenance.kind === "codex-hook" &&
+        capability.provenance.sourceId === source.sourceId
+      ) {
+        capabilities[name] = unavailableCapability(omissionReason, capability.provenance);
+      }
+    }
+
+    const pendingActionIds = session.pendingActionIds.filter((actionId) => {
+      const action = pendingActionsById[actionId];
+      const ownedBySource =
+        action?.provenance.kind === "codex-hook" &&
+        action.provenance.sourceId === source.sourceId;
+      if (ownedBySource) delete pendingActionsById[actionId];
+      return !ownedBySource;
+    });
+    sessionsById[session.id] = {
+      ...session,
+      lifecycle: lifecycleOwnedBySource
+        ? {
+            kind: "unknown",
+            reason: omissionReason,
+            provenance: session.lifecycle.provenance,
+          }
+        : session.lifecycle,
+      attention: attentionOwnedBySource ? { kind: "none" } : session.attention,
+      capabilities,
+      pendingActionIds,
+    };
+    changed = true;
+  }
+
+  return changed ? { ...state, sessionsById, pendingActionsById } : state;
 }
 
 function applyOwnedTurn(
@@ -750,7 +826,14 @@ function hookCapabilities(
   source: ObservationRef,
   ownedTurnControl: OwnedTurnControl | null,
 ): Record<CapabilityName, SessionCapability> {
-  const base = previous ? { ...previous } : { ...baseThreadCapabilities(snapshot.providerSessionId, source) };
+  const observedCapabilities = baseThreadCapabilities(snapshot.providerSessionId, source);
+  const base = previous
+    ? {
+        ...previous,
+        observe: observedCapabilities.observe,
+        open: observedCapabilities.open,
+      }
+    : { ...observedCapabilities };
   const canColdResume =
     snapshot.resumableProviderId &&
     (snapshot.lifecycle.kind === "idle" ||
@@ -806,7 +889,7 @@ function matchingFreshOwnedTurnControl(
   if (!control || lifecycle.kind !== "working" || lifecycle.turnId !== control.turnId) {
     return null;
   }
-  return state.sourcesById[control.provenance.sourceId]?.health === "fresh"
+  return sourceStateForProvenance(state, control.provenance)?.health === "fresh"
     ? control
     : null;
 }
@@ -966,20 +1049,31 @@ function projectHookSubagents(
     if (!parent) break;
     const childSessionId = liveRoomSessionId("codex", snapshot.providerSessionId);
     const previousChild = next.sessionsById[childSessionId];
+    const lifecycle = lifecycleFromHook(snapshot.lifecycle, source);
+    const ownedTurnControl = matchingFreshOwnedTurnControl(
+      next,
+      previousChild?.ownedTurnControl ?? null,
+      lifecycle,
+    );
     const child: SessionRecord = {
       id: childSessionId,
       provider: "codex",
       providerSessionId: snapshot.providerSessionId,
       parentSessionId,
-      ownedTurnControl: previousChild?.ownedTurnControl ?? null,
+      ownedTurnControl,
       projectId: parent.projectId,
       title: snapshot.title,
       titleProvenance: source,
       cwd: parent.cwd,
       updatedAt: source.observedAt,
-      lifecycle: lifecycleFromHook(snapshot.lifecycle, source),
+      lifecycle,
       attention: { kind: "none" },
-      capabilities: previousChild?.capabilities ?? baseThreadCapabilities(snapshot.providerSessionId, source),
+      capabilities: hookCapabilities(
+        previousChild?.capabilities,
+        { providerSessionId: snapshot.providerSessionId, lifecycle: snapshot.lifecycle },
+        source,
+        ownedTurnControl,
+      ),
       turnIds: previousChild?.turnIds ?? [],
       eventIds: previousChild?.eventIds ?? [],
       subagentIds: previousChild?.subagentIds ?? [],
@@ -1374,7 +1468,7 @@ function sessionFreshness(
   session: SessionRecord,
 ): SessionFreshness {
   const sourceStates = session.provenance
-    .map((source) => state.sourcesById[source.sourceId])
+    .map((source) => sourceStateForProvenance(state, source))
     .filter((source): source is SourceState => Boolean(source));
   const sourceIds = [...new Set(sourceStates.map((source) => source.source.sourceId))].sort();
   const latestObservedAt = sourceStates.reduce<number | null>(
@@ -1383,7 +1477,10 @@ function sessionFreshness(
       : latest,
     null,
   );
-  const lifecycleSource = state.sourcesById[session.lifecycle.provenance.sourceId];
+  const lifecycleSource = sourceStateForProvenance(
+    state,
+    session.lifecycle.provenance,
+  );
   const relevantSources = lifecycleSource ? [lifecycleSource] : sourceStates;
   if (relevantSources.some((source) => source.health === "fresh")) {
     return {
@@ -1444,7 +1541,7 @@ function effectiveCapabilities(
         continue;
       }
     }
-    const source = state.sourcesById[capability.provenance.sourceId];
+    const source = sourceStateForProvenance(state, capability.provenance);
     if (source?.health === "fresh") continue;
     capabilities[name] = unavailableCapability(
       `The ${name} source is ${source?.health ?? "unavailable"}: ${source?.reason ?? "No source state is available."}`,
@@ -1452,6 +1549,41 @@ function effectiveCapabilities(
     );
   }
   return capabilities;
+}
+
+function sourceStateForProvenance(
+  state: LiveRoomState,
+  provenance: ObservationRef,
+): SourceState | null {
+  const current = state.sourcesById[provenance.sourceId];
+  if (!current) return null;
+  if (
+    !isCompleteSnapshotSource(provenance.kind) ||
+    sameObservationIdentity(current.source, provenance)
+  ) {
+    return current;
+  }
+  return {
+    source: provenance,
+    health: current.health === "fresh" ? "stale" : current.health,
+    reason: current.health === "fresh"
+      ? "A newer complete snapshot did not refresh this entity's claim."
+      : current.reason,
+  };
+}
+
+function isCompleteSnapshotSource(kind: ObservationSourceKind): boolean {
+  return kind === "codex-hook" || kind === "codex-thread-list";
+}
+
+function sameObservationIdentity(
+  left: ObservationRef,
+  right: ObservationRef,
+): boolean {
+  return left.kind === right.kind &&
+    left.sourceId === right.sourceId &&
+    left.observationId === right.observationId &&
+    left.observedAt === right.observedAt;
 }
 
 function selectSessionEvents(state: LiveRoomState, sessionId: string): SessionEvent[] {

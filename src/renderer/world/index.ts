@@ -8,20 +8,14 @@ export { DEFAULT_CAMERA_ANCHORS, DEFAULT_PANEL_ANCHORS } from "./defaults"
 export {
   createCreekGeometry,
   createFoldedGrassGeometry,
-  createFoliageBladeGeometry,
-  createFoliageTransforms,
   createGrassPatches,
   createGrassTransforms,
-  createGroveTransforms,
-  createTerracedBasinGeometry,
   createTreeArchetypeGeometry,
   createTreeTransforms,
   createWindGardenTerrainGeometry,
-  createWaterRibbonGeometry,
   creekCenterAt,
   sampleWindGardenTerrain,
-  terrainHeightAt,
-  waterCenterAt
+  terrainHeightAt
 } from "./geometry"
 export {
   DEFAULT_WORLD_MODEL,
@@ -33,6 +27,7 @@ export {
   type WorldShadowFocus
 } from "./model"
 export { PanelBridge, type PanelBridgeProps } from "./PanelBridge"
+export { arrangeWorldPanelAnchor } from "./panelArrangement"
 export {
   calculateWorldDpr,
   resolveWorldQuality,
@@ -50,6 +45,7 @@ export type {
   WorldCanvasProps,
   WorldFocus,
   WorldFrameMetrics,
+  WorldInstrumentProjection,
   WorldModel,
   WorldPanelAnchor,
   WorldPanelProjection,

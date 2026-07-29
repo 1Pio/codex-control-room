@@ -1,7 +1,5 @@
 import type {
-  ProjectId,
   ThreadId,
-  UnixMilliseconds,
 } from "./domain";
 
 export type RenderQualityPreference = "auto" | "baseline" | "remote";
@@ -38,8 +36,6 @@ export type SpatialPanelPlacements = Record<
 export interface AppPreferencesV2 {
   version: 2;
   layout: {
-    projectOrder: ProjectId[];
-    threadOrderByProjectId: Record<ProjectId, ThreadId[]>;
     selectedThreadId: ThreadId | null;
     /** Bounded numeric placement only. No Codex content is persisted here. */
     panelPlacements: SpatialPanelPlacements;
@@ -64,8 +60,6 @@ export type AppPreferences = AppPreferencesV2;
 export const DEFAULT_APP_PREFERENCES: Readonly<AppPreferencesV2> = {
   version: 2,
   layout: {
-    projectOrder: [],
-    threadOrderByProjectId: {},
     selectedThreadId: null,
     panelPlacements: {
       overview: { ...DEFAULT_SPATIAL_PANEL_PLACEMENT },

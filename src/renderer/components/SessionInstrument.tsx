@@ -83,7 +83,7 @@ export function SessionActionShelf({
   return (
     <section className={joinClassNames("lr-session-shelf", className)} aria-label={label}>
       <div className="lr-session-shelf__copy">
-        {description ? <p>{description}</p> : null}
+        {description ? <div className="lr-session-shelf__description">{description}</div> : null}
         {children}
       </div>
       {actions.length ? (

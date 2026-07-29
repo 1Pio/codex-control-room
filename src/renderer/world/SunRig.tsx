@@ -47,6 +47,7 @@ export function SunRig({
   const direction = useMemo(() => {
     const next = new Vector3(...dayCycle.sunDirection)
     if (next.y <= 0.015) next.y = 0.015
+    if (next.y > 0.38) next.y = 0.38
     return next.normalize()
   }, [dayCycle.sunDirection])
   const position = useMemo(
@@ -55,29 +56,49 @@ export function SunRig({
   )
   const sunColor = useMemo(
     () =>
-      new Color("#fff0c5").lerp(
-        new Color("#f09a62"),
-        MathUtils.clamp(dayCycle.twilight * 0.92, 0, 1)
+      new Color("#ffe7ad").lerp(
+        new Color("#eea075"),
+        MathUtils.clamp(dayCycle.twilight * 0.86, 0, 1)
       ),
     [dayCycle.twilight]
   )
   const skyFill = useMemo(
-    () => new Color("#596d79").lerp(new Color("#aec5c2"), dayCycle.daylight),
-    [dayCycle.daylight]
+    () =>
+      new Color("#4d6c7b")
+        .lerp(new Color("#aabec0"), dayCycle.daylight)
+        .lerp(new Color("#a68b7d"), dayCycle.twilight * 0.58),
+    [dayCycle.daylight, dayCycle.twilight]
   )
   const groundFill = useMemo(
-    () => new Color("#263d38").lerp(new Color("#7b8065"), dayCycle.daylight),
-    [dayCycle.daylight]
+    () =>
+      new Color("#354849")
+        .lerp(new Color("#7b887f"), dayCycle.daylight)
+        .lerp(new Color("#74615a"), dayCycle.twilight * 0.54),
+    [dayCycle.daylight, dayCycle.twilight]
   )
   const sunIntensity =
-    dayCycle.sunElevation <= -0.02
+    dayCycle.sunElevation <= -0.2
       ? 0
-      : dayCycle.daylight * (1.65 + Math.max(0, dayCycle.sunElevation) * 0.75)
+      : dayCycle.daylight * (1.58 + Math.max(0, dayCycle.sunElevation) * 0.56) +
+        dayCycle.twilight * 0.62
+  const moonPosition = useMemo(
+    () =>
+      snappedCenter.clone().add(
+        new Vector3(-direction.x, 0.48, -direction.z).normalize().multiplyScalar(46)
+      ),
+    [direction, snappedCenter]
+  )
+  const nightStrength = MathUtils.clamp(
+    1 - dayCycle.daylight * 1.45 - dayCycle.twilight * 0.88,
+    0,
+    1
+  )
 
   useLayoutEffect(() => {
     gl.toneMapping = ACESFilmicToneMapping
-    gl.toneMappingExposure = 0.72 + dayCycle.daylight * 0.28
-  }, [dayCycle.daylight, gl])
+    gl.toneMappingExposure =
+      0.98 + dayCycle.daylight * 0.035 + dayCycle.twilight * 0.03
+  }, [dayCycle.daylight, dayCycle.twilight, gl])
 
   useLayoutEffect(() => {
     if (!light.current || !target.current) return
@@ -104,10 +125,23 @@ export function SunRig({
         shadow-camera-near={10}
         shadow-camera-far={92}
         shadow-bias={-0.00018}
-        shadow-normalBias={0.035}
+        shadow-normalBias={0.022}
       />
       <hemisphereLight
-        args={[skyFill, groundFill, 0.46 + dayCycle.daylight * 0.34]}
+        args={[
+          skyFill,
+          groundFill,
+          0.58 + dayCycle.daylight * 0.1 + dayCycle.twilight * 0.12
+        ]}
+      />
+      <directionalLight
+        position={moonPosition}
+        color="#9cc7d4"
+        intensity={0.08 + nightStrength * 0.58}
+      />
+      <ambientLight
+        color="#718b91"
+        intensity={0.08 + nightStrength * 0.14 + dayCycle.twilight * 0.045}
       />
     </>
   )

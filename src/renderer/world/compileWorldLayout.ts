@@ -17,7 +17,7 @@ import type {
 } from "./types"
 
 const DEFAULT_WORLD_SIZE = [96, 80] as const
-const DEFAULT_SITE_RADIUS = 4.2
+const DEFAULT_SITE_RADIUS = 2.3
 const OVERVIEW_PANEL_CENTER = [-9, -2.5] as const
 const SLOT_COLUMNS = [-39, -29, -19, -10, 10, 19, 29, 39] as const
 const SLOT_ROWS = [-13, -2, 9, 20] as const
@@ -26,6 +26,25 @@ const SITE_SLOTS: readonly (readonly [x: number, z: number])[] = Object.freeze(
     ([x, z]) => Math.hypot(x - OVERVIEW_PANEL_CENTER[0], z - OVERVIEW_PANEL_CENTER[1]) > 10.5
   )
 )
+/**
+ * The app deliberately bounds its overview model to ten current projects.
+ * Keep that whole working set inside the authored overview camera instead of
+ * hashing a single project into the far 96x80 perimeter. Identity still owns
+ * the deterministic slot, and lifecycle changes never participate in it.
+ */
+const OVERVIEW_SITE_SLOTS: readonly (readonly [x: number, z: number])[] =
+  Object.freeze([
+    Object.freeze([-18, -13] as const),
+    Object.freeze([-11, -13] as const),
+    Object.freeze([-4, -13] as const),
+    Object.freeze([3, -13] as const),
+    Object.freeze([10, -13] as const),
+    Object.freeze([17, -13] as const),
+    Object.freeze([0, -4] as const),
+    Object.freeze([5, -4] as const),
+    Object.freeze([10, -4] as const),
+    Object.freeze([15, -4] as const)
+  ])
 const ROOT_INSTRUMENT_SLOT_COUNT = 12
 const CHILD_INSTRUMENT_SLOT_COUNT = 8
 
@@ -175,7 +194,7 @@ function compileInstruments(
     if (!parent) {
       slot = rootSlots.get(instrument.sessionId) ?? stableHash(instrument.sessionId) % ROOT_INSTRUMENT_SLOT_COUNT
       const angle = (slot / ROOT_INSTRUMENT_SLOT_COUNT) * Math.PI * 2 - Math.PI / 2
-      const radius = slot % 2 === 0 ? 2.15 : 2.92
+      const radius = slot % 2 === 0 ? 0.9 : 1.24
       x = center[0] + Math.cos(angle) * radius
       z = center[2] + Math.sin(angle) * radius * 0.78
     } else {
@@ -190,7 +209,7 @@ function compileInstruments(
       const angle =
         (slot / CHILD_INSTRUMENT_SLOT_COUNT) * Math.PI * 2 +
         ((stableHash(instrument.parentSessionId ?? "") >>> 8) % 360) * (Math.PI / 180)
-      const radius = 0.72 + Math.min(0.42, depth * 0.13)
+      const radius = 0.48 + Math.min(0.3, depth * 0.1)
       x = parent[0] + Math.cos(angle) * radius
       z = parent[2] + Math.sin(angle) * radius * 0.72
     }
@@ -269,7 +288,7 @@ export function compileWorldLayout(
   const model = input ?? DEFAULT_WORLD_MODEL
   const width = Math.max(48, options.width ?? DEFAULT_WORLD_SIZE[0])
   const depth = Math.max(40, options.depth ?? DEFAULT_WORLD_SIZE[1])
-  const siteRadius = Math.max(2.8, options.siteRadius ?? DEFAULT_SITE_RADIUS)
+  const siteRadius = Math.max(2.3, options.siteRadius ?? DEFAULT_SITE_RADIUS)
   if (model.sites.length > SITE_SLOTS.length) {
     throw new RangeError(`Wind Garden supports at most ${SITE_SLOTS.length} project sites`)
   }
@@ -295,7 +314,11 @@ export function compileWorldLayout(
     throw new RangeError("WorldModel sessionId values must be globally unique")
   }
 
-  const slotAssignments = assignStableSlots(projectIds, SITE_SLOTS.length)
+  const siteSlots =
+    normalizedSites.length <= OVERVIEW_SITE_SLOTS.length
+      ? OVERVIEW_SITE_SLOTS
+      : SITE_SLOTS
+  const slotAssignments = assignStableSlots(projectIds, siteSlots.length)
   const worldScaleX = width / DEFAULT_WORLD_SIZE[0]
   const worldScaleZ = depth / DEFAULT_WORLD_SIZE[1]
   const overviewHeight = terrainHeightAt(...OVERVIEW_PANEL_CENTER)
@@ -312,7 +335,7 @@ export function compileWorldLayout(
 
   const siteDrafts = normalizedSites.map((site) => {
     const slot = slotAssignments.get(site.projectId) as number
-    const slotPosition = SITE_SLOTS[slot] as readonly [number, number]
+    const slotPosition = siteSlots[slot] as readonly [number, number]
     const x = slotPosition[0] * worldScaleX
     const z = slotPosition[1] * worldScaleZ
     const targetHeight = terrainHeightAt(x, z)
@@ -373,7 +396,7 @@ export function compileWorldLayout(
       id: "project-thread",
       focus: "project",
       position: freezeVector3(projectCenter[0], projectCenter[1] + 4.45, projectCenter[2] - 0.35),
-      size: [20, 11],
+      size: [15.2, 9],
       rotation: [0, 0, 0],
       visibleIn: ["project"]
     }),
@@ -383,13 +406,13 @@ export function compileWorldLayout(
       position: freezeVector3(voiceCenter[0] + 1.8, voiceCenter[1] + 2.75, voiceCenter[2] + 1.15),
       size: [8.5, 1.7],
       rotation: [0, -0.12, 0],
-      visibleIn: ["voice"]
+      visibleIn: []
     }),
     freezePanelAnchor({
       id: "voice-exchange",
       focus: "voice",
       position: freezeVector3(voiceCenter[0], voiceCenter[1] + 7.65, voiceCenter[2]),
-      size: [10.2, 6.1],
+      size: [8.8, 5.45],
       rotation: [0, 0, 0],
       visibleIn: ["voice"]
     })
@@ -405,23 +428,23 @@ export function compileWorldLayout(
       position: freezeVector3(
         projectCenter[0],
         projectCenter[1] + 4.45,
-        projectCenter[2] + 18.15
+        projectCenter[2] + 18.2
       ),
       target: freezeVector3(
         projectCenter[0],
         projectCenter[1] + 4.45,
         projectCenter[2] - 0.35
       ),
-      fov: 38
+      fov: 40
     }),
     voice: freezeCameraAnchor({
       position: freezeVector3(
         voiceCenter[0],
         voiceCenter[1] + 7.65,
-        voiceCenter[2] + 12.5
+        voiceCenter[2] + 15
       ),
       target: freezeVector3(voiceCenter[0], voiceCenter[1] + 7.65, voiceCenter[2]),
-      fov: 35
+      fov: 37
     })
   } satisfies Record<WorldFocus, WorldCameraAnchor>)
 

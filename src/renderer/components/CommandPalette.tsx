@@ -8,6 +8,7 @@ export interface CommandPaletteProps {
   commands: readonly CommandItem[];
   activeCommandId?: string | null;
   emptyMessage?: string;
+  resultLabel?: string;
   onQueryChange: (query: string) => void;
   onActiveCommandChange: (commandId: string) => void;
   onExecute: (commandId: string) => void;
@@ -20,6 +21,7 @@ export function CommandPalette({
   commands,
   activeCommandId,
   emptyMessage = "No matching commands.",
+  resultLabel,
   onQueryChange,
   onActiveCommandChange,
   onExecute,
@@ -158,8 +160,8 @@ export function CommandPalette({
             <li className="cr-command-palette__empty">{emptyMessage}</li>
           )}
         </ul>
-        <p className="cr-command-palette__hint">
-          Arrow keys choose. Enter runs. Escape closes.
+        <p className="cr-command-palette__hint" role="status">
+          {resultLabel ? `${resultLabel} ` : ""}Arrow keys choose. Enter runs. Escape closes.
         </p>
       </div>
     </div>

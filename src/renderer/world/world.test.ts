@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest"
 import { resolveDayCycle } from "./dayCycle"
 import {
-  createFoliageBladeGeometry,
-  createFoliageTransforms,
-  createGroveTransforms,
-  createTerracedBasinGeometry,
-  createWaterRibbonGeometry,
-  waterCenterAt
+  createCreekGeometry,
+  createFoldedGrassGeometry,
+  createGrassTransforms,
+  createTreeTransforms,
+  createWindGardenTerrainGeometry,
+  creekCenterAt,
+  sampleWindGardenTerrain
 } from "./geometry"
 import { calculateWorldDpr, resolveWorldQuality } from "./quality"
 import { WorldCanvas, WorldScene } from "./index"
@@ -66,52 +67,60 @@ describe("quality budget", () => {
     const quality = resolveWorldQuality({
       dprCap: 3,
       maxDrawingBufferPixels: 12_000_000,
-      foliageInstances: 4_000
+      meadowInstances: 40_000
     })
 
     expect(quality.dprCap).toBe(1.5)
     expect(quality.maxDrawingBufferPixels).toBe(3_700_000)
-    expect(quality.foliageInstances).toBe(3_600)
+    expect(quality.meadowInstances).toBe(16_500)
   })
 })
 
 describe("procedural world geometry", () => {
-  it("stays inside the lean baseline triangle budget", () => {
-    const terrain = createTerracedBasinGeometry()
-    const water = createWaterRibbonGeometry()
-    const foliage = createFoliageBladeGeometry()
-    const terrainTriangles = terrain.getAttribute("position").count / 3
-    const waterTriangles = (water.index?.count ?? 0) / 3
-    const foliageTriangles =
-      (foliage.getAttribute("position").count / 3) * 560
+  it("stays inside the remote-display geometry budget", () => {
+    const quality = resolveWorldQuality("remote")
+    const terrain = createWindGardenTerrainGeometry({
+      segmentsX: quality.terrainSegments[0],
+      segmentsZ: quality.terrainSegments[1]
+    })
+    const creek = createCreekGeometry({ segments: 144 })
+    const grass = createFoldedGrassGeometry()
+    const terrainTriangles = (terrain.index?.count ?? 0) / 3
+    const creekTriangles = (creek.index?.count ?? 0) / 3
+    const grassTriangles =
+      ((grass.index?.count ?? 0) / 3) * quality.meadowInstances
 
-    expect(terrainTriangles + waterTriangles + foliageTriangles).toBeLessThan(
-      20_000
+    expect(terrainTriangles + creekTriangles + grassTriangles).toBeLessThan(
+      225_000
     )
     terrain.dispose()
-    water.dispose()
-    foliage.dispose()
+    creek.dispose()
+    grass.dispose()
   })
 
-  it("places the requested deterministic foliage away from the water", () => {
-    const first = createFoliageTransforms(560)
-    const second = createFoliageTransforms(560)
+  it("places deterministic grass away from the creek", () => {
+    const options = { count: 560, seed: 0x6e617475, width: 70, depth: 64 }
+    const first = createGrassTransforms(options)
+    const second = createGrassTransforms(options)
 
     expect(first).toHaveLength(560)
     expect(second).toEqual(first)
     expect(
-      first.every((plant) => Math.abs(plant.x - waterCenterAt(plant.z)) >= 2.7)
+      first.every((plant) =>
+        sampleWindGardenTerrain(plant.x, plant.z).wetness <= 0.2
+      )
     ).toBe(true)
   })
 
-  it("builds deterministic grove anchors away from the water", () => {
-    const first = createGroveTransforms(24)
-    const second = createGroveTransforms(24)
+  it("builds deterministic tree transforms away from the creek", () => {
+    const options = { count: 24, seed: 0x67726f76, width: 70, depth: 64 }
+    const first = createTreeTransforms(options)
+    const second = createTreeTransforms(options)
 
     expect(first).toHaveLength(24)
     expect(second).toEqual(first)
     expect(
-      first.every((tree) => Math.abs(tree.x - waterCenterAt(tree.z)) >= 4.2)
+      first.every((tree) => Math.abs(tree.x - creekCenterAt(tree.z)) >= 4.6)
     ).toBe(true)
   })
 })

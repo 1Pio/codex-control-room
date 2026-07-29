@@ -84,8 +84,6 @@ export function normalizePreferences(value: unknown): AppPreferences {
     ...defaults,
     layout: {
       ...defaults.layout,
-      projectOrder: stringArray(layout.projectOrder),
-      threadOrderByProjectId: stringArrayRecord(layout.threadOrderByProjectId),
       selectedThreadId:
         typeof layout.selectedThreadId === "string" ||
         layout.selectedThreadId === null
@@ -136,22 +134,6 @@ export function normalizePreferences(value: unknown): AppPreferences {
         ? value.voiceRolloutFollowerEnabled
         : defaults.voiceRolloutFollowerEnabled,
   };
-}
-
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string").slice(0, 5_000)
-    : [];
-}
-
-function stringArrayRecord(value: unknown): Record<string, string[]> {
-  if (!isRecord(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => key.length > 0 && key.length <= 4_096)
-      .slice(0, 1_000)
-      .map(([key, items]) => [key, stringArray(items)]),
-  );
 }
 
 function accessibilityValue(

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { Frustum, Matrix4, PerspectiveCamera, Vector3 } from "three"
 import { compileWorldLayout } from "./compileWorldLayout"
 import {
   createFoldedGrassGeometry,
@@ -138,6 +139,58 @@ describe("compiled Wind Garden layout", () => {
     expect(layout.sourceRevision).toBe("empty")
     expect(layout.sites).toEqual([])
     expect(layout.panelAnchors).toHaveLength(4)
+  })
+
+  it("keeps the bounded current project set inside the authored overview view", () => {
+    const layout = compileWorldLayout(
+      model(
+        Array.from({ length: 10 }, (_, index) =>
+          project(`project-${String(index).padStart(2, "0")}`, [
+            session(`session-${index}`, `project-${String(index).padStart(2, "0")}`)
+          ])
+        )
+      )
+    )
+    const anchor = layout.cameraAnchors.overview
+    const camera = new PerspectiveCamera(anchor.fov, 1500 / 940, 0.1, 160)
+    camera.position.set(...anchor.position)
+    camera.lookAt(new Vector3(...anchor.target))
+    camera.updateMatrixWorld()
+    camera.updateProjectionMatrix()
+    const viewProjection = new Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse
+    )
+    const frustum = new Frustum().setFromProjectionMatrix(viewProjection)
+
+    expect(layout.sites).toHaveLength(10)
+    for (const site of layout.sites) {
+      expect(Math.abs(site.center[0])).toBeLessThanOrEqual(21)
+      expect(site.center[2]).toBeGreaterThanOrEqual(-13)
+      expect(site.center[2]).toBeLessThanOrEqual(5)
+      expect(
+        frustum.containsPoint(new Vector3(...site.signalPosition)),
+        `${site.projectId} at ${site.center.join(",")}`
+      ).toBe(true)
+    }
+
+    expect(new Set(layout.sites.map((site) => site.center[2]))).toHaveLength(2)
+    for (let leftIndex = 0; leftIndex < layout.sites.length; leftIndex += 1) {
+      const left = layout.sites[leftIndex]
+      if (!left) continue
+      for (let rightIndex = leftIndex + 1; rightIndex < layout.sites.length; rightIndex += 1) {
+        const right = layout.sites[rightIndex]
+        if (!right) continue
+        const separation = Math.hypot(
+          left.center[0] - right.center[0],
+          left.center[2] - right.center[2]
+        )
+        expect(
+          separation,
+          `${left.projectId} and ${right.projectId} visual footprints overlap`
+        ).toBeGreaterThanOrEqual(left.radius + right.radius + 0.4)
+      }
+    }
   })
 })
 

@@ -12,8 +12,7 @@ export const WORLD_QUALITY_PROFILES: Readonly<
     dprCap: 1.5,
     maxDrawingBufferPixels: 3_700_000,
     terrainSegments: [128, 112],
-    meadowInstances: 3_600,
-    foliageInstances: 3_600,
+    meadowInstances: 16_500,
     treeInstances: 120,
     shadowMapSize: 2048,
     shadowRefreshHz: 15,
@@ -27,8 +26,7 @@ export const WORLD_QUALITY_PROFILES: Readonly<
     dprCap: 1.35,
     maxDrawingBufferPixels: 3_000_000,
     terrainSegments: [96, 80],
-    meadowInstances: 2_200,
-    foliageInstances: 2_200,
+    meadowInstances: 10_000,
     treeInstances: 80,
     shadowMapSize: 1024,
     shadowRefreshHz: 8,
@@ -42,8 +40,7 @@ export const WORLD_QUALITY_PROFILES: Readonly<
     dprCap: 1,
     maxDrawingBufferPixels: 2_100_000,
     terrainSegments: [72, 60],
-    meadowInstances: 1_000,
-    foliageInstances: 1_000,
+    meadowInstances: 4_600,
     treeInstances: 48,
     shadowMapSize: 512,
     shadowRefreshHz: 4,
@@ -57,8 +54,7 @@ export const WORLD_QUALITY_PROFILES: Readonly<
     dprCap: 1,
     maxDrawingBufferPixels: 1_500_000,
     terrainSegments: [48, 40],
-    meadowInstances: 400,
-    foliageInstances: 400,
+    meadowInstances: 1_800,
     treeInstances: 24,
     shadowMapSize: 512,
     shadowRefreshHz: 0,
@@ -96,7 +92,6 @@ export function resolveWorldQuality(
 
   const requestedMeadowInstances =
     setting.meadowInstances ??
-    setting.foliageInstances ??
     WORLD_QUALITY_PROFILES.balanced.meadowInstances
   const custom: WorldQualityProfile = {
     ...WORLD_QUALITY_PROFILES.balanced,
@@ -105,7 +100,6 @@ export function resolveWorldQuality(
       ? [...setting.terrainSegments]
       : [...WORLD_QUALITY_PROFILES.balanced.terrainSegments],
     meadowInstances: requestedMeadowInstances,
-    foliageInstances: requestedMeadowInstances,
     name: "custom"
   }
   custom.dprCap = Math.min(1.5, Math.max(0.5, custom.dprCap))
@@ -122,7 +116,6 @@ export function resolveWorldQuality(
     0,
     WORLD_QUALITY_PROFILES.high.meadowInstances
   )
-  custom.foliageInstances = custom.meadowInstances
   custom.treeInstances = clampInteger(
     custom.treeInstances,
     0,

@@ -42,8 +42,6 @@ export interface WorldQualityProfile {
   shadowRefreshHz: 0 | 4 | 8 | 15
   atmosphereSteps: 0 | 8
   atmosphereScale: 0.5 | 1
-  /** @deprecated Use meadowInstances. Kept for custom-profile compatibility. */
-  foliageInstances: number
   animationFps: 30 | 60
   antialias: boolean
 }
@@ -57,6 +55,8 @@ export interface WorldPanelAnchor {
   focus: WorldFocus
   position: WorldVector3
   size: readonly [width: number, height: number]
+  /** Stable DOM layout size before the panel is projected onto its world quad. */
+  contentSize?: readonly [widthCssPixels: number, heightCssPixels: number]
   rotation?: WorldVector3
   visibleIn?: readonly WorldFocus[]
 }
@@ -109,13 +109,49 @@ export interface WorldModel {
 
 export interface WorldPanelProjection {
   id: string
+  /** Axis-aligned bounds retained for visibility checks and compact fallbacks. */
   x: number
   y: number
   width: number
   height: number
+  /** Stable, untransformed CSS border-box dimensions. */
+  baseWidth: number
+  baseHeight: number
+  /**
+   * Column-major CSS matrix3d mapping (0,0)..(baseWidth,baseHeight) directly
+   * onto `corners`. Consumers must use transform-origin: 0 0.
+   */
+  matrix3d: readonly [
+    number, number, number, number,
+    number, number, number, number,
+    number, number, number, number,
+    number, number, number, number
+  ]
+  /** Screen-space CSS pixels in top-left, top-right, bottom-right, bottom-left order. */
+  corners: readonly [
+    WorldPanelScreenPoint,
+    WorldPanelScreenPoint,
+    WorldPanelScreenPoint,
+    WorldPanelScreenPoint
+  ]
   depth: number
   visible: boolean
   active: boolean
+}
+
+export interface WorldPanelScreenPoint {
+  x: number
+  y: number
+  /** Normalized device-coordinate depth in the WebGL -1..1 clip range. */
+  depth: number
+}
+
+export interface WorldInstrumentProjection {
+  sessionId: string
+  x: number
+  y: number
+  depth: number
+  visible: boolean
 }
 
 export interface WorldFrameMetrics {
@@ -140,6 +176,7 @@ export interface WorldCanvasProps {
   className?: string
   style?: CSSProperties
   onPanelProjectionChange?: (panels: readonly WorldPanelProjection[]) => void
+  onInstrumentProjectionChange?: (instruments: readonly WorldInstrumentProjection[]) => void
   onFrameMetrics?: (metrics: WorldFrameMetrics) => void
   onSelectSession?: (sessionId: string) => void
 }

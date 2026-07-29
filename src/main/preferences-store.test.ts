@@ -41,8 +41,6 @@ describe("PreferencesStore", () => {
     expect(migrated).toMatchObject({
       version: 2,
       layout: {
-        projectOrder: ["project-a"],
-        threadOrderByProjectId: { "project-a": ["thread-a"] },
         selectedThreadId: "thread-a",
         panelPlacements: {
           overview: DEFAULT_SPATIAL_PANEL_PLACEMENT,
@@ -53,6 +51,8 @@ describe("PreferencesStore", () => {
       rendering: { quality: "remote" },
       voiceRolloutFollowerEnabled: false,
     });
+    expect(migrated.layout).not.toHaveProperty("projectOrder");
+    expect(migrated.layout).not.toHaveProperty("threadOrderByProjectId");
   });
 
   it("clamps persisted placement numbers and discards content-like fields", () => {

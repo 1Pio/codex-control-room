@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import { LiveSurfaceState, type LiveSurfaceStateKind } from "./LiveSurfaceState";
 import "./control-room.css";
@@ -31,6 +31,7 @@ export interface ProjectBayGroup {
 
 export interface ProjectBayRailProps {
   projects: readonly ProjectBayGroup[];
+  countLabel?: string;
   selectedProjectId?: string | null;
   selectedSessionId?: string | null;
   state?: "ready" | Extract<LiveSurfaceStateKind, "loading" | "empty" | "partial" | "unavailable" | "error">;
@@ -43,6 +44,7 @@ export interface ProjectBayRailProps {
 
 export function ProjectBayRail({
   projects,
+  countLabel,
   selectedProjectId,
   selectedSessionId,
   state = projects.length ? "ready" : "empty",
@@ -53,11 +55,23 @@ export function ProjectBayRail({
   className,
 }: ProjectBayRailProps) {
   const headingId = useId();
+  const railRef = useRef<HTMLElement>(null);
+  const selectedSessionRef = useRef<HTMLButtonElement>(null);
   const isLoading = state === "loading";
   const showContent = projects.length > 0 && state !== "loading" && state !== "error";
 
+  useEffect(() => {
+    if (!showContent || !selectedSessionId || !railRef.current?.closest("[data-active='true']")) return;
+    const frame = window.requestAnimationFrame(() => {
+      selectedSessionRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      selectedSessionRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectedSessionId, showContent]);
+
   return (
     <nav
+      ref={railRef}
       className={joinClassNames("lr-project-bay", className)}
       aria-label={ariaLabel}
       aria-busy={isLoading}
@@ -68,7 +82,7 @@ export function ProjectBayRail({
           <h2 id={headingId}>Sessions</h2>
         </div>
         <span className="lr-project-bay__count">
-          {projects.reduce((count, project) => count + project.sessions.length, 0)} total
+          {countLabel ?? `${projects.reduce((count, project) => count + project.sessions.length, 0)} shown`}
         </span>
       </header>
 
@@ -140,6 +154,7 @@ export function ProjectBayRail({
                         <li key={session.id}>
                           {onSelectSession ? (
                             <button
+                              ref={selected ? selectedSessionRef : undefined}
                               className="lr-project-bay__session"
                               type="button"
                               data-state={session.state}

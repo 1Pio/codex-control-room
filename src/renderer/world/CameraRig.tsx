@@ -17,6 +17,13 @@ function smootherStep(value: number): number {
   return t * t * t * (t * (t * 6 - 15) + 10)
 }
 
+export function cameraAnchorSignature(
+  focus: WorldFocus,
+  anchor: WorldCameraAnchor
+): string {
+  return [focus, ...anchor.position, ...anchor.target, anchor.fov].join("|")
+}
+
 export function CameraRig({
   focus,
   reducedMotion,
@@ -44,6 +51,10 @@ export function CameraRig({
   const resolvedAnchors = useMemo(
     () => ({ ...DEFAULT_CAMERA_ANCHORS, ...anchors }),
     [anchors]
+  )
+  const activeAnchorSignature = cameraAnchorSignature(
+    focus,
+    resolvedAnchors[focus]
   )
 
   useEffect(() => {
@@ -197,7 +208,9 @@ export function CameraRig({
     orbitPitch.current = 0
     dolly.current = 0
     invalidate()
-  }, [camera, focus, invalidate, resolvedAnchors])
+    // Anchor objects are recompiled when task evidence refreshes. Numeric
+    // camera authorship, not object identity, owns transition/reset behavior.
+  }, [activeAnchorSignature, camera, focus, invalidate])
 
   useFrame((_, delta) => {
     if (!(camera instanceof PerspectiveCamera)) return

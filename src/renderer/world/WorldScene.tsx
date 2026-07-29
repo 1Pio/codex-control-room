@@ -2,6 +2,7 @@ import { useMemo, type ReactElement } from "react"
 import { Color } from "three"
 import { CameraRig } from "./CameraRig"
 import { compileWorldLayout } from "./compileWorldLayout"
+import { InstrumentProjectionBridge } from "./InstrumentProjectionBridge"
 import { PanelBridge } from "./PanelBridge"
 import {
   FrameMetrics,
@@ -16,6 +17,7 @@ import type {
   WorldCameraAnchor,
   WorldFocus,
   WorldFrameMetrics,
+  WorldInstrumentProjection,
   WorldModel,
   WorldPanelAnchor,
   WorldPanelProjection,
@@ -32,6 +34,7 @@ export interface WorldSceneProps {
   panelAnchors?: readonly WorldPanelAnchor[]
   maxPointerLookDegrees?: number
   onPanelProjectionChange?: (panels: readonly WorldPanelProjection[]) => void
+  onInstrumentProjectionChange?: (instruments: readonly WorldInstrumentProjection[]) => void
   onFrameMetrics?: (metrics: WorldFrameMetrics) => void
   onSelectSession?: (sessionId: string) => void
 }
@@ -46,6 +49,7 @@ export function WorldScene({
   panelAnchors,
   maxPointerLookDegrees,
   onPanelProjectionChange,
+  onInstrumentProjectionChange,
   onFrameMetrics,
   onSelectSession
 }: WorldSceneProps): ReactElement {
@@ -57,11 +61,10 @@ export function WorldScene({
   )
   const fogColor = useMemo(
     () =>
-      new Color("#20333a").lerp(
-        new Color("#aebbb1"),
-        0.1 + dayCycle.daylight * 0.78
-      ),
-    [dayCycle.daylight]
+      new Color("#173746")
+        .lerp(new Color("#73989b"), 0.06 + dayCycle.daylight * 0.58)
+        .lerp(new Color("#9c7765"), dayCycle.twilight * 0.42),
+    [dayCycle.daylight, dayCycle.twilight]
   )
   const shadowRevision =
     `${layout.revision}:${focus}:${quality.shadowMapSize}:` +
@@ -69,7 +72,7 @@ export function WorldScene({
 
   return (
     <>
-      <fogExp2 attach="fog" args={[fogColor, 0.0145]} />
+      <fogExp2 attach="fog" args={[fogColor, 0.0054]} />
       <SunRig
         dayCycle={dayCycle}
         quality={quality}
@@ -87,7 +90,13 @@ export function WorldScene({
       <SessionGarden
         layout={layout}
         reducedMotion={reducedMotion}
+        daylight={dayCycle.daylight}
+        twilight={dayCycle.twilight}
         onSelectSession={onSelectSession}
+      />
+      <InstrumentProjectionBridge
+        layout={layout}
+        onProjectionChange={onInstrumentProjectionChange}
       />
       <PanelBridge
         focus={focus}
